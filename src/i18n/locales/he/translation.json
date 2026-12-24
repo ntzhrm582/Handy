@@ -62,7 +62,7 @@
     "permissions": {
       "microphone": {
         "name": "מיקרופון",
-        "why": "כדי ש-Handy ישמע אותך. השמע הופך לטקסט במחשב הזה ולא מועלה לשום מקום."
+        "why": "So Handy can hear you. Each recording is uploaded to the service you choose, which turns it into text."
       },
       "accessibility": {
         "name": "נגישות",
@@ -900,6 +900,19 @@
           "details": "Handy משתמש ב-ggml לתמלול מהיר ומקומי. תודה לעבודה המדהימה של Georgi Gerganov וכל התורמים."
         }
       }
+    },
+    "cloud": {
+      "title": "Cloud transcription",
+      "provider": {
+        "title": "Service",
+        "description": "Who turns your recording into text. Your audio is uploaded to them."
+      },
+      "apiKey": {
+        "title": "API key",
+        "description": "Needed before you can dictate. It is stored only on this computer.",
+        "placeholder": "Paste your API key here",
+        "get": "Get a key"
+      }
     }
   },
   "footer": {
@@ -959,7 +972,9 @@
     "filePostProcessFailedTitle": "תומלל ללא עיבוד משלים",
     "filePostProcessFailed": "העיבוד המשלים לא הסתיים, ולכן התמלול נשמר כפי שהוא.",
     "fileTranscriptionFailedTitle": "תמלול הקובץ נכשל",
-    "transcriptionFailedTitle": "התמלול נכשל"
+    "transcriptionFailedTitle": "התמלול נכשל",
+    "noApiKeyTitle": "API Key Needed",
+    "noApiKey": "Add your API key in Settings > General, then try again."
   },
   "notices": {
     "errorOne": "{{n}} שגיאה",

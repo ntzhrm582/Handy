@@ -62,7 +62,7 @@
     "permissions": {
       "microphone": {
         "name": "麦克风",
-        "why": "这样 Handy 才能听到您说话。音频只在这台电脑上转成文字，绝不会上传。"
+        "why": "这样 Handy 才能听到您说话。每段录音会上传给您选择的识别服务，由它转成文字。"
       },
       "accessibility": {
         "name": "辅助功能",
@@ -900,6 +900,19 @@
           "details": "Handy 使用 ggml 进行快速的本地语音转文字处理。感谢 Georgi Gerganov 和贡献者们的出色工作。"
         }
       }
+    },
+    "cloud": {
+      "title": "联网识别",
+      "provider": {
+        "title": "识别服务",
+        "description": "由谁把录音转成文字。录音会上传给对方。"
+      },
+      "apiKey": {
+        "title": "API Key",
+        "description": "填好才能开始听写。只保存在这台电脑上。",
+        "placeholder": "把 API Key 粘贴到这里",
+        "get": "去获取"
+      }
     }
   },
   "footer": {
@@ -959,7 +972,9 @@
     "filePostProcessFailedTitle": "已转录，未经后处理",
     "filePostProcessFailed": "后处理未完成，因此按原样保存转录内容。",
     "fileTranscriptionFailedTitle": "文件转录失败",
-    "transcriptionFailedTitle": "转录失败"
+    "transcriptionFailedTitle": "转录失败",
+    "noApiKeyTitle": "还没填 API Key",
+    "noApiKey": "请在 设置 > 通用 里填写 API Key，然后重试。"
   },
   "notices": {
     "errorOne": "{{n}} 个错误",

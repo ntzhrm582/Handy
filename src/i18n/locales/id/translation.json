@@ -62,7 +62,7 @@
     "permissions": {
       "microphone": {
         "name": "Mikrofon",
-        "why": "Agar Handy dapat mendengar Anda. Audio diubah menjadi teks di komputer ini dan tidak pernah diunggah."
+        "why": "So Handy can hear you. Each recording is uploaded to the service you choose, which turns it into text."
       },
       "accessibility": {
         "name": "Aksesibilitas",
@@ -900,6 +900,19 @@
           "details": "Fitur ucapan-ke-teks lokal Handy dibangun menggunakan transcribe.cpp dan ggml. Terima kasih kepada Georgi Gerganov dan para kontributor atas karya luar biasa mereka."
         }
       }
+    },
+    "cloud": {
+      "title": "Cloud transcription",
+      "provider": {
+        "title": "Service",
+        "description": "Who turns your recording into text. Your audio is uploaded to them."
+      },
+      "apiKey": {
+        "title": "API key",
+        "description": "Needed before you can dictate. It is stored only on this computer.",
+        "placeholder": "Paste your API key here",
+        "get": "Get a key"
+      }
     }
   },
   "footer": {
@@ -959,7 +972,9 @@
     "filePostProcessFailedTitle": "Ditranskripsi Tanpa Pascaproses",
     "filePostProcessFailed": "Pascaproses tidak selesai, jadi transkrip disimpan apa adanya.",
     "fileTranscriptionFailedTitle": "Transkripsi File Gagal",
-    "transcriptionFailedTitle": "Transkripsi Gagal"
+    "transcriptionFailedTitle": "Transkripsi Gagal",
+    "noApiKeyTitle": "API Key Needed",
+    "noApiKey": "Add your API key in Settings > General, then try again."
   },
   "notices": {
     "errorOne": "{{n}} kesalahan",

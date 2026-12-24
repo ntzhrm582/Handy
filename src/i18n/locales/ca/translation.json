@@ -62,7 +62,7 @@
     "permissions": {
       "microphone": {
         "name": "Micròfon",
-        "why": "Perquè el Handy us pugui sentir. L'àudio es converteix en text en aquest ordinador i no es puja mai enlloc."
+        "why": "So Handy can hear you. Each recording is uploaded to the service you choose, which turns it into text."
       },
       "accessibility": {
         "name": "Accessibilitat",
@@ -900,6 +900,19 @@
           "details": "La transcripció local de veu a text del Handy es basa en el transcribe.cpp i el ggml. Gràcies a la gran feina de Georgi Gerganov i dels col·laboradors."
         }
       }
+    },
+    "cloud": {
+      "title": "Cloud transcription",
+      "provider": {
+        "title": "Service",
+        "description": "Who turns your recording into text. Your audio is uploaded to them."
+      },
+      "apiKey": {
+        "title": "API key",
+        "description": "Needed before you can dictate. It is stored only on this computer.",
+        "placeholder": "Paste your API key here",
+        "get": "Get a key"
+      }
     }
   },
   "footer": {
@@ -959,7 +972,9 @@
     "filePostProcessFailedTitle": "Transcrit sense postprocessament",
     "filePostProcessFailed": "El postprocessament no ha acabat, així que la transcripció s'ha desat tal qual.",
     "fileTranscriptionFailedTitle": "La transcripció del fitxer ha fallat",
-    "transcriptionFailedTitle": "La transcripció ha fallat"
+    "transcriptionFailedTitle": "La transcripció ha fallat",
+    "noApiKeyTitle": "API Key Needed",
+    "noApiKey": "Add your API key in Settings > General, then try again."
   },
   "notices": {
     "errorOne": "{{n}} error",

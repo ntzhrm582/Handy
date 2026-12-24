@@ -62,7 +62,7 @@
     "permissions": {
       "microphone": {
         "name": "Mikrofon",
-        "why": "Żeby Handy mogło Cię słyszeć. Dźwięk jest zamieniany na tekst na tym komputerze i nigdy nie jest wysyłany."
+        "why": "So Handy can hear you. Each recording is uploaded to the service you choose, which turns it into text."
       },
       "accessibility": {
         "name": "Dostępność",
@@ -900,6 +900,19 @@
           "details": "Handy używa ggml do szybkiego, lokalnego przetwarzania mowy na tekst. Dzięki niesamowitej pracy Georgi Gerganova i współtwórców."
         }
       }
+    },
+    "cloud": {
+      "title": "Cloud transcription",
+      "provider": {
+        "title": "Service",
+        "description": "Who turns your recording into text. Your audio is uploaded to them."
+      },
+      "apiKey": {
+        "title": "API key",
+        "description": "Needed before you can dictate. It is stored only on this computer.",
+        "placeholder": "Paste your API key here",
+        "get": "Get a key"
+      }
     }
   },
   "footer": {
@@ -959,7 +972,9 @@
     "filePostProcessFailedTitle": "Przetranskrybowano bez postprocesu",
     "filePostProcessFailed": "Postproces nie został ukończony, więc transkrypcja została zapisana bez zmian.",
     "fileTranscriptionFailedTitle": "Transkrypcja pliku nie powiodła się",
-    "transcriptionFailedTitle": "Transkrypcja nie powiodła się"
+    "transcriptionFailedTitle": "Transkrypcja nie powiodła się",
+    "noApiKeyTitle": "API Key Needed",
+    "noApiKey": "Add your API key in Settings > General, then try again."
   },
   "notices": {
     "errorOne": "{{n}} błąd",

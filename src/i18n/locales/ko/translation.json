@@ -62,7 +62,7 @@
     "permissions": {
       "microphone": {
         "name": "마이크",
-        "why": "Handy가 목소리를 들을 수 있도록 하기 위한 권한입니다. 오디오는 이 컴퓨터에서 텍스트로 변환되며 업로드되지 않습니다."
+        "why": "So Handy can hear you. Each recording is uploaded to the service you choose, which turns it into text."
       },
       "accessibility": {
         "name": "손쉬운 사용",
@@ -900,6 +900,19 @@
           "details": "Handy는 빠르고 로컬 음성-텍스트 처리를 위해 ggml를 사용합니다. Georgi Gerganov와 기여자들의 놀라운 작업에 감사드립니다."
         }
       }
+    },
+    "cloud": {
+      "title": "Cloud transcription",
+      "provider": {
+        "title": "Service",
+        "description": "Who turns your recording into text. Your audio is uploaded to them."
+      },
+      "apiKey": {
+        "title": "API key",
+        "description": "Needed before you can dictate. It is stored only on this computer.",
+        "placeholder": "Paste your API key here",
+        "get": "Get a key"
+      }
     }
   },
   "footer": {
@@ -959,7 +972,9 @@
     "filePostProcessFailedTitle": "후처리 없이 받아씀",
     "filePostProcessFailed": "후처리가 완료되지 않아 받아쓰기 결과를 그대로 저장했습니다.",
     "fileTranscriptionFailedTitle": "파일 음성 인식 실패",
-    "transcriptionFailedTitle": "음성 인식 실패"
+    "transcriptionFailedTitle": "음성 인식 실패",
+    "noApiKeyTitle": "API Key Needed",
+    "noApiKey": "Add your API key in Settings > General, then try again."
   },
   "notices": {
     "errorOne": "오류 {{n}}개",

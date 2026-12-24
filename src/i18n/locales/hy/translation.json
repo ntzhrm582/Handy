@@ -62,7 +62,7 @@
     "permissions": {
       "microphone": {
         "name": "Խոսափող",
-        "why": "Որպեսզի Handy-ն կարողանա լսել ձեզ։ Ձայնը տեքստի է վերածվում հենց այս համակարգչում և երբեք չի վերբեռնվում։"
+        "why": "So Handy can hear you. Each recording is uploaded to the service you choose, which turns it into text."
       },
       "accessibility": {
         "name": "Մատչելիություն",
@@ -900,6 +900,19 @@
           "details": "Handy-ի տեղային խոսքից տեքստ փոխակերպումը կառուցված է transcribe.cpp-ի և ggml-ի վրա։ Շնորհակալություն Գեորգի Գերգանովին և մշակման մասնակիցներին՝ հրաշալի աշխատանքի համար։"
         }
       }
+    },
+    "cloud": {
+      "title": "Cloud transcription",
+      "provider": {
+        "title": "Service",
+        "description": "Who turns your recording into text. Your audio is uploaded to them."
+      },
+      "apiKey": {
+        "title": "API key",
+        "description": "Needed before you can dictate. It is stored only on this computer.",
+        "placeholder": "Paste your API key here",
+        "get": "Get a key"
+      }
     }
   },
   "footer": {
@@ -959,7 +972,9 @@
     "filePostProcessFailedTitle": "Տառադարձվեց առանց հետմշակման",
     "filePostProcessFailed": "Հետմշակումը չավարտվեց, ուստի տառադարձումը պահպանվեց ինչպես կա։",
     "fileTranscriptionFailedTitle": "Ֆայլի տառադարձումը ձախողվեց",
-    "transcriptionFailedTitle": "Տառադարձումը ձախողվեց"
+    "transcriptionFailedTitle": "Տառադարձումը ձախողվեց",
+    "noApiKeyTitle": "API Key Needed",
+    "noApiKey": "Add your API key in Settings > General, then try again."
   },
   "notices": {
     "errorOne": "{{n}} սխալ",

@@ -62,7 +62,7 @@
     "permissions": {
       "microphone": {
         "name": "麥克風",
-        "why": "讓 Handy 聽得到您說話。音訊只會在這台電腦上轉成文字，絕不會上傳。"
+        "why": "這樣 Handy 才能聽到您說話。每段錄音會上傳給您選擇的辨識服務，由它轉成文字。"
       },
       "accessibility": {
         "name": "輔助使用",
@@ -900,6 +900,19 @@
           "details": "Handy 使用 ggml 進行快速的本機語音轉文字處理。感謝 Georgi Gerganov 和貢獻者們的傑出工作"
         }
       }
+    },
+    "cloud": {
+      "title": "連網辨識",
+      "provider": {
+        "title": "辨識服務",
+        "description": "由誰把錄音轉成文字。錄音會上傳給對方。"
+      },
+      "apiKey": {
+        "title": "API Key",
+        "description": "填好才能開始聽寫。只儲存在這台電腦上。",
+        "placeholder": "把 API Key 貼到這裡",
+        "get": "前往取得"
+      }
     }
   },
   "footer": {
@@ -959,7 +972,9 @@
     "filePostProcessFailedTitle": "已轉錄，未經後處理",
     "filePostProcessFailed": "後處理未完成，因此按原樣儲存轉錄內容。",
     "fileTranscriptionFailedTitle": "檔案轉錄失敗",
-    "transcriptionFailedTitle": "轉錄失敗"
+    "transcriptionFailedTitle": "轉錄失敗",
+    "noApiKeyTitle": "尚未填寫 API Key",
+    "noApiKey": "請在 設定 > 一般 裡填寫 API Key，然後重試。"
   },
   "notices": {
     "errorOne": "{{n}} 個錯誤",

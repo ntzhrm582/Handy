@@ -1,7 +1,8 @@
 import React, { useState, useEffect } from "react";
 import { getVersion } from "@tauri-apps/api/app";
 
-import ModelSelector from "../model-selector";
+import { useSettings } from "@/hooks/useSettings";
+import { CLOUD_PROVIDERS } from "@/lib/constants/cloudProviders";
 import UpdateChecker from "../update-checker";
 import NoticeChip from "./NoticeChip";
 import TranscriptionStatus from "./TranscriptionStatus";
@@ -12,6 +13,8 @@ interface FooterProps {
 
 const Footer: React.FC<FooterProps> = ({ onShowHistory }) => {
   const [version, setVersion] = useState("");
+  const { getSetting } = useSettings();
+  const provider = getSetting("cloud_provider") ?? "gemini";
 
   useEffect(() => {
     const fetchVersion = async () => {
@@ -31,7 +34,7 @@ const Footer: React.FC<FooterProps> = ({ onShowHistory }) => {
     <div className="w-full border-t border-line pt-3">
       <div className="flex justify-between items-center text-xs px-4 pb-3 text-ink-2">
         <div className="flex items-center gap-4">
-          <ModelSelector />
+          <span>{CLOUD_PROVIDERS[provider].model}</span>
           <TranscriptionStatus onShowHistory={onShowHistory} />
         </div>
 

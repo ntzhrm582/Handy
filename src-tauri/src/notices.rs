@@ -48,6 +48,7 @@ pub enum NoticeCode {
     RecordingFailed,
     ModelLoadFailed,
     NoModelSelected,
+    NoApiKey,
     PostProcessFailed,
     FileTranscriptionFailed,
     FilePostProcessFailed,
@@ -65,6 +66,7 @@ impl NoticeCode {
             | Self::RecordingFailed
             | Self::ModelLoadFailed
             | Self::NoModelSelected
+            | Self::NoApiKey
             | Self::FileTranscriptionFailed => NoticeLevel::Error,
             Self::PostProcessFailed | Self::FilePostProcessFailed => NoticeLevel::Warning,
         }
@@ -82,6 +84,7 @@ impl NoticeCode {
             Self::RecordingFailed => &strings.recording_failed_title,
             Self::ModelLoadFailed => &strings.model_load_failed_title,
             Self::NoModelSelected => &strings.no_model_selected_title,
+            Self::NoApiKey => &strings.no_api_key_title,
             Self::PostProcessFailed => &strings.post_process_failed_title,
             Self::FileTranscriptionFailed => &strings.file_transcription_failed_title,
             Self::FilePostProcessFailed => &strings.file_post_process_failed_title,

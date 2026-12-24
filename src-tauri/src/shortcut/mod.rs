@@ -913,6 +913,46 @@ pub fn change_whats_new_last_seen_version_setting(
 
 #[tauri::command]
 #[specta::specta]
+pub fn change_cloud_provider_setting(
+    app: AppHandle,
+    provider: settings::CloudProvider,
+) -> Result<(), String> {
+    let mut settings = settings::get_settings(&app);
+    settings.cloud_provider = provider;
+    save_cloud_settings(&app, settings);
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn change_cloud_api_key_setting(
+    app: AppHandle,
+    provider: settings::CloudProvider,
+    api_key: String,
+) -> Result<(), String> {
+    let mut settings = settings::get_settings(&app);
+    settings
+        .cloud_api_keys
+        .insert(provider.id().to_string(), api_key.trim().to_string());
+    save_cloud_settings(&app, settings);
+    Ok(())
+}
+
+/// Saves, and drops the "no API key" notice once there is one.
+fn save_cloud_settings(app: &AppHandle, settings: settings::AppSettings) {
+    let has_key = crate::cloud_stt::api_key(&settings).is_some();
+    settings::write_settings(app, settings);
+    if has_key {
+        crate::notices::clear_matching(
+            app,
+            crate::notices::NoticeSource::Dictation,
+            Some(crate::notices::NoticeCode::NoApiKey),
+        );
+    }
+}
+
+#[tauri::command]
+#[specta::specta]
 pub fn update_custom_words(app: AppHandle, words: Vec<String>) -> Result<(), String> {
     let mut settings = settings::get_settings(&app);
     settings.custom_words = words;

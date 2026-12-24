@@ -11,19 +11,14 @@ import { AudioFeedback } from "../AudioFeedback";
 import { useSettings } from "../../../hooks/useSettings";
 import { VolumeSlider } from "../VolumeSlider";
 import { MuteWhileRecording } from "../MuteWhileRecording";
-import { ModelSettingsCard } from "./ModelSettingsCard";
-import { PreferredLanguages } from "../PreferredLanguages";
+import { CloudTranscription } from "../CloudTranscription";
+import { CustomWords } from "../CustomWords";
 import { ChineseScriptSetting } from "../ChineseScript";
-import { isChinese } from "@/lib/utils/languageSuggestions";
 
 export const GeneralSettings: React.FC = () => {
   const { t } = useTranslation();
-  const { audioFeedbackEnabled, getSetting } = useSettings();
+  const { audioFeedbackEnabled } = useSettings();
   const isLinux = type() === "linux";
-  // Only for Chinese speakers, or anyone who already picked a script.
-  const speaksChinese =
-    (getSetting("spoken_languages") ?? []).some(isChinese) ||
-    (getSetting("chinese_script") ?? "as_transcribed") !== "as_transcribed";
   return (
     <div className="max-w-3xl w-full mx-auto space-y-6">
       <SettingsGroup title={t("settings.general.title")}>
@@ -32,13 +27,11 @@ export const GeneralSettings: React.FC = () => {
         {/* Cancel shortcut remains hidden on Linux because of dynamic shortcut instability. */}
         {!isLinux && <ShortcutInput shortcutId="cancel" grouped={true} />}
       </SettingsGroup>
-      <SettingsGroup title={t("settings.languages.title")}>
-        <PreferredLanguages descriptionMode="tooltip" grouped={true} />
-        {speaksChinese && (
-          <ChineseScriptSetting descriptionMode="tooltip" grouped={true} />
-        )}
+      <SettingsGroup title={t("settings.cloud.title")}>
+        <CloudTranscription />
+        <CustomWords descriptionMode="tooltip" grouped />
+        <ChineseScriptSetting descriptionMode="tooltip" grouped={true} />
       </SettingsGroup>
-      <ModelSettingsCard />
       <SettingsGroup title={t("settings.sound.title")}>
         <MicrophoneSelector descriptionMode="tooltip" grouped={true} />
         <ChannelSelector descriptionMode="tooltip" grouped={true} />

@@ -2,17 +2,14 @@
 //! progress, of yielding to dictation, and of retry.
 
 use anyhow::Result;
-use log::{debug, info, warn};
+use log::{info, warn};
 use std::time::Instant;
-use transcribe_cpp::Transcript;
 
-use super::{
-    agreed_language, engine_error, post_process_transcription_text, real_time_factor, BatchContext,
-    Transcription, TranscriptionManager,
-};
+use super::{finish_cloud_text, real_time_factor, Transcription, TranscriptionManager};
 use crate::audio_toolkit::chunking::Chunker;
-use crate::engine_supervisor::EngineError;
+use crate::cloud_stt::{self, CloudError};
 use crate::managers::audio::create_detector;
+use crate::settings::get_settings;
 
 /// Tries per chunk when a dictation's cancel interrupts it.
 const MAX_CHUNK_ATTEMPTS: usize = 3;
@@ -33,7 +30,7 @@ pub trait ChunkControl {
 }
 
 impl TranscriptionManager {
-    /// Transcribe `audio` chunk by chunk with the selected model, one
+    /// Transcribe `audio` chunk by chunk with the cloud provider, one
     /// paragraph per chunk. `None` if `control` stopped it.
     pub fn transcribe_in_chunks(
         &self,
@@ -49,22 +46,14 @@ impl TranscriptionManager {
             }));
         }
 
-        self.touch_activity();
-        self.initiate_model_load(false);
-        // Read once: the model can't change until the job ends.
-        let BatchContext {
-            settings,
-            active_model,
-            setup,
-            ..
-        } = self.batch_context(&audio)?;
-
+        // Read once, so the whole recording goes to one provider.
+        let settings = get_settings(&self.app_handle);
         let backend = settings.vad_backend;
         let app_handle = self.app_handle.clone();
         let mut chunker = Chunker::new(Box::new(move || create_detector(backend, &app_handle)));
         let mut pieces = audio.chunks(FEED_SAMPLES);
 
-        let mut transcripts: Vec<Transcript> = Vec::new();
+        let mut paragraphs: Vec<String> = Vec::new();
         let mut done = 0;
         control.progress(done, total);
         loop {
@@ -79,23 +68,26 @@ impl TranscriptionManager {
             for chunk in chunks {
                 let len = chunk.len();
                 let mut attempts = 0;
-                let transcript = loop {
+                let text = loop {
                     if !control.proceed() {
                         return Ok(None);
                     }
                     attempts += 1;
                     // A fresh mark per chunk: a dictation's cancel stops only
                     // the chunk it caught, which is then tried again.
-                    let mark = self.engine.cancel_mark();
-                    match self.run_batch(mark, chunk.clone(), &setup.run_options, &active_model) {
-                        Ok(transcript) => break transcript,
-                        Err(EngineError::Cancelled) if attempts < MAX_CHUNK_ATTEMPTS => {
+                    let mark = cloud_stt::cancel_mark();
+                    match cloud_stt::transcribe(&settings, &chunk, mark) {
+                        Ok(text) => break text,
+                        Err(CloudError::Cancelled) if attempts < MAX_CHUNK_ATTEMPTS => {
                             warn!("A background chunk was cancelled; trying it again");
                         }
-                        Err(e) => return Err(engine_error(e)),
+                        Err(e) => return Err(e.into()),
                     }
                 };
-                transcripts.push(transcript);
+                let paragraph = finish_cloud_text(text, &settings);
+                if !paragraph.trim().is_empty() {
+                    paragraphs.push(paragraph);
+                }
                 done += len;
                 control.progress(done, total);
             }
@@ -103,23 +95,6 @@ impl TranscriptionManager {
                 break;
             }
         }
-
-        debug!("Transcribed {} chunks in the background", transcripts.len());
-        let language = setup.spoken_language(agreed_language(&transcripts).as_deref());
-        let paragraphs: Vec<String> = transcripts
-            .into_iter()
-            .map(|t| {
-                let output_language = setup.output_language(&settings, t.language);
-                post_process_transcription_text(
-                    t.text,
-                    &settings,
-                    setup.custom_words_prompted(),
-                    &output_language,
-                    &setup.languages,
-                )
-            })
-            .filter(|p| !p.trim().is_empty())
-            .collect();
 
         let elapsed_secs = started.elapsed().as_secs_f64();
         let audio_secs = total as f64 / 16_000.0;
@@ -132,7 +107,7 @@ impl TranscriptionManager {
         );
         Ok(Some(Transcription {
             text: paragraphs.join("\n\n"),
-            language: Some(language),
+            language: None,
         }))
     }
 }

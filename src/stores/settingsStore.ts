@@ -9,6 +9,7 @@ import type {
   TranscribeAcceleratorSetting,
   ShortcutActivation,
   VadBackend,
+  CloudProvider,
   LanguageDetectionMode,
 } from "@/bindings";
 import { commands } from "@/bindings";
@@ -38,6 +39,7 @@ interface SettingsStore {
   refreshSettings: () => Promise<void>;
   refreshAudioDevices: () => Promise<void>;
   refreshOutputDevices: () => Promise<void>;
+  setCloudApiKey: (provider: CloudProvider, apiKey: string) => Promise<void>;
   updateBinding: (id: string, binding: string) => Promise<void>;
   resetBinding: (id: string) => Promise<void>;
   getSetting: <K extends keyof Settings>(key: K) => Settings[K] | undefined;
@@ -143,6 +145,8 @@ const settingUpdaters: {
   overlay_position: (value) =>
     commands.changeOverlayPositionSetting(value as string),
   debug_mode: (value) => commands.changeDebugModeSetting(value as boolean),
+  cloud_provider: (value) =>
+    commands.changeCloudProviderSetting(value as CloudProvider),
   custom_words: (value) => commands.updateCustomWords(value as string[]),
   word_correction_threshold: (value) =>
     commands.changeWordCorrectionThresholdSetting(value as number),
@@ -361,6 +365,23 @@ export const useSettingsStore = create<SettingsStore>()(
         }
       } finally {
         setUpdating(updateKey, false);
+      }
+    },
+
+    setCloudApiKey: async (provider, apiKey) => {
+      get().setUpdating("cloud_api_keys", true);
+      try {
+        const result = await commands.changeCloudApiKeySetting(
+          provider,
+          apiKey,
+        );
+        if (result.status === "error") throw new Error(result.error);
+        await get().refreshSettings();
+      } catch (error) {
+        console.error("Failed to save the API key:", error);
+        notify({ title: String(error) });
+      } finally {
+        get().setUpdating("cloud_api_keys", false);
       }
     },
 

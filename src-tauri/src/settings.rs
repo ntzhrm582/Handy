@@ -389,6 +389,32 @@ impl std::ops::DerefMut for SecretMap {
     }
 }
 
+/// Who turns the recording into text. See `cloud_stt`.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Type, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum CloudProvider {
+    #[default]
+    Gemini,
+    ElevenLabs,
+}
+
+impl CloudProvider {
+    /// Its key in `cloud_api_keys`; matches the serialized name.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Gemini => "gemini",
+            Self::ElevenLabs => "elevenlabs",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Gemini => "Google Gemini",
+            Self::ElevenLabs => "ElevenLabs",
+        }
+    }
+}
+
 /* still handy for composing the initial JSON in the store ------------- */
 /// The container-level `serde(default)` (backed by the `Default` impl below)
 /// guarantees every field — including ones added in the future — falls back to
@@ -437,6 +463,11 @@ pub struct AppSettings {
     pub whats_new_last_seen_version: String,
     #[serde(default = "default_model")]
     pub selected_model: String,
+    #[serde(default)]
+    pub cloud_provider: CloudProvider,
+    /// One key per provider, by `CloudProvider::id`.
+    #[serde(default = "default_cloud_api_keys")]
+    pub cloud_api_keys: SecretMap,
     #[serde(default)]
     pub onboarding_completed: bool,
     #[serde(default = "default_always_on_microphone")]
@@ -572,6 +603,10 @@ pub struct AppSettings {
     /// `overlay_position` (position `none` → style `None`).
     #[serde(default = "default_overlay_style")]
     pub overlay_style: OverlayStyle,
+}
+
+fn default_cloud_api_keys() -> SecretMap {
+    SecretMap(HashMap::new())
 }
 
 fn default_model() -> String {
@@ -1022,6 +1057,8 @@ pub fn get_default_settings() -> AppSettings {
         show_whats_new_on_update: default_show_whats_new_on_update(),
         whats_new_last_seen_version: default_whats_new_last_seen_version(),
         selected_model: "".to_string(),
+        cloud_provider: CloudProvider::default(),
+        cloud_api_keys: default_cloud_api_keys(),
         onboarding_completed: false,
         always_on_microphone: false,
         spoken_languages: Vec::new(),
@@ -1460,9 +1497,11 @@ fn self_update_possible() -> bool {
     linux_self_update_possible(kind, has_tool)
 }
 
+/// Never: the only updates published are the official app's, and installing
+/// one would replace this version.
 #[cfg(not(target_os = "linux"))]
 fn self_update_possible() -> bool {
-    true
+    false
 }
 
 /// Update checks are forced off (without touching the persisted setting) when

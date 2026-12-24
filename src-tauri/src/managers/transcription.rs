@@ -1,9 +1,14 @@
+// Recordings go to `cloud_stt`. The local engine below no longer runs; it stays
+// until the cloud path is confirmed on Windows, then it goes with its crates.
+#![allow(dead_code)]
+
 use crate::audio_toolkit::chunking;
 use crate::audio_toolkit::{
     apply_custom_words, detect_output_language, normalize_transcription_output,
     remove_filler_words, OutputLanguageEvidence,
 };
 use crate::chinese_script::{chinese_variety_for_text, convert_chinese_script};
+use crate::cloud_stt;
 use crate::engine_supervisor::{
     CancelMark, DeviceInfo, DeviceSelector, EngineError, EngineSupervisor, LoadSpec, LoadedInfo,
     Unloading,
@@ -964,7 +969,7 @@ impl TranscriptionManager {
     /// it is stopped; the model stays loaded and the next use starts a fresh
     /// worker for it.
     pub fn cancel_transcription(&self) {
-        self.engine.cancel();
+        cloud_stt::cancel_all();
     }
 
     /// Emit a working-phase event to the streaming overlay (spinner + label).
@@ -979,25 +984,17 @@ impl TranscriptionManager {
     /// Transcribe a whole clip in batch: a re-transcribed history entry, or
     /// a file from the CLI.
     pub fn transcribe(&self, audio: Vec<f32>) -> Result<String> {
-        Ok(self.complete(Instant::now(), audio, None)?.text)
+        Ok(self.complete(Instant::now(), audio)?.text)
     }
 
-    /// Transcribe a finished recording: what its live decode produced, or a
-    /// batch run of the whole recording when there is no live result.
+    /// Transcribe a finished recording.
     pub fn transcribe_recording(&self, samples: Vec<f32>) -> Result<Transcription> {
-        let started = Instant::now();
-        let live = self.finalize_live(samples.len())?;
-        self.complete(started, samples, live)
+        self.complete(Instant::now(), samples)
     }
 
-    /// The final text of one transcription, from its live result or else a
-    /// batch run of `audio`. Every transcription finishes here.
-    fn complete(
-        &self,
-        started: Instant,
-        audio: Vec<f32>,
-        live: Option<RunOutcome>,
-    ) -> Result<Transcription> {
+    /// Sends `audio` to the cloud provider and cleans up the text it returns.
+    fn complete(&self, started: Instant, audio: Vec<f32>) -> Result<Transcription> {
+        let mark = cloud_stt::cancel_mark();
         #[cfg(debug_assertions)]
         if std::env::var("HANDY_FORCE_TRANSCRIPTION_FAILURE").is_ok() {
             return Err(anyhow::anyhow!(
@@ -1016,21 +1013,10 @@ impl TranscriptionManager {
             });
         }
 
-        let outcome = match live {
-            Some(outcome) => outcome,
-            None => self.decode_batch(audio)?,
-        };
         let settings = get_settings(&self.app_handle);
-        let language = outcome
-            .setup
-            .spoken_language(outcome.model_detected_language.as_deref());
-        let final_result = finish_text(outcome, &settings);
+        let raw = cloud_stt::transcribe(&settings, &audio, mark)?;
+        let final_result = finish_cloud_text(raw, &settings);
 
-        let translation_note = if settings.translate_to_english {
-            " (translated)"
-        } else {
-            ""
-        };
         // Real-time factor. Input PCM is 16 kHz mono, so audio length in seconds
         // is samples / 16000. `speedup` is audio_secs / elapsed_secs — e.g. 4.00x
         // means transcribed 4x faster than real time
@@ -1038,8 +1024,8 @@ impl TranscriptionManager {
         let audio_secs = audio_len as f64 / 16_000.0;
         let speedup = real_time_factor(audio_secs, elapsed_secs);
         info!(
-            "Transcription completed in {:.2}s for {:.2}s of audio ({:.2}x real-time){}",
-            elapsed_secs, audio_secs, speedup, translation_note
+            "Transcription completed in {:.2}s for {:.2}s of audio ({:.2}x real-time)",
+            elapsed_secs, audio_secs, speedup
         );
 
         if final_result.is_empty() {
@@ -1055,7 +1041,7 @@ impl TranscriptionManager {
 
         Ok(Transcription {
             text: final_result,
-            language: Some(language),
+            language: None,
         })
     }
 
@@ -1256,6 +1242,22 @@ struct RunOutcome {
     text: String,
     /// The language the model itself detected, if it reported one.
     model_detected_language: Option<String>,
+}
+
+/// Cleans up text from `cloud_stt`: script, filler words and spacing. Custom
+/// words already went with the request, so there's no fuzzy correction.
+fn finish_cloud_text(text: String, settings: &AppSettings) -> String {
+    let mut languages = settings.spoken_languages.clone();
+    if languages.is_empty() {
+        languages = vec!["zh".to_string(), "en".to_string()];
+    }
+    post_process_transcription_text(
+        text,
+        settings,
+        true,
+        &OutputLanguageEvidence::Unknown,
+        &languages,
+    )
 }
 
 /// One transcription's final text: its output language resolved, then
