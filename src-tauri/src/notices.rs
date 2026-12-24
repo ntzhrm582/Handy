@@ -1,6 +1,6 @@
 //! Notices: how Handy reports a failure that happens in the background.
-//! [`raise`] is the one way to do it; see "Error notices" in `AGENTS.md` for
-//! how to add one.
+//! [`raise`] is the one way to do it; add its texts in
+//! `tray_i18n.rs` and `src/text.ts`.
 //!
 //! A dictation notice replaces the overlay, so a failure site calls [`raise`]
 //! instead of hiding it. If another session owns the overlay by then, call
@@ -26,17 +26,15 @@ pub enum NoticeLevel {
 }
 
 /// Each source has one slot in the store. Only dictation notices use the
-/// overlay: a file job finishes while the user is doing something else, and
-/// `Model` is a switch the user made in Settings or the tray.
+/// overlay; `File` is a recording transcribed again from History.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "lowercase")]
 pub enum NoticeSource {
     Dictation,
     File,
-    Model,
 }
 
-/// The frontend maps each code to its text in `src/lib/notices.ts`.
+/// The frontend maps each code to its text in `src/text.ts`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub enum NoticeCode {
     TranscriptionFailed,
@@ -46,12 +44,8 @@ pub enum NoticeCode {
     MicrophoneSilent,
     MicPermissionDenied,
     RecordingFailed,
-    ModelLoadFailed,
-    NoModelSelected,
     NoApiKey,
-    PostProcessFailed,
     FileTranscriptionFailed,
-    FilePostProcessFailed,
 }
 
 impl NoticeCode {
@@ -64,30 +58,23 @@ impl NoticeCode {
             | Self::MicrophoneSilent
             | Self::MicPermissionDenied
             | Self::RecordingFailed
-            | Self::ModelLoadFailed
-            | Self::NoModelSelected
             | Self::NoApiKey
             | Self::FileTranscriptionFailed => NoticeLevel::Error,
-            Self::PostProcessFailed | Self::FilePostProcessFailed => NoticeLevel::Warning,
         }
     }
 
-    /// The same `errors.*Title` string the frontend shows (see `build.rs`).
-    pub fn tray_title(self, strings: &TrayStrings) -> &str {
+    /// See `tray_i18n.rs`; the window has the same titles in `src/text.ts`.
+    pub fn tray_title(self, strings: &TrayStrings) -> &'static str {
         match self {
-            Self::TranscriptionFailed => &strings.transcription_failed_title,
-            Self::PasteFailed => &strings.paste_failed_title,
-            Self::PasteBlockedElevated => &strings.paste_blocked_elevated_title,
-            Self::NoMicrophone => &strings.no_input_device_title,
-            Self::MicrophoneSilent => &strings.microphone_silent_title,
-            Self::MicPermissionDenied => &strings.mic_permission_denied_title,
-            Self::RecordingFailed => &strings.recording_failed_title,
-            Self::ModelLoadFailed => &strings.model_load_failed_title,
-            Self::NoModelSelected => &strings.no_model_selected_title,
-            Self::NoApiKey => &strings.no_api_key_title,
-            Self::PostProcessFailed => &strings.post_process_failed_title,
-            Self::FileTranscriptionFailed => &strings.file_transcription_failed_title,
-            Self::FilePostProcessFailed => &strings.file_post_process_failed_title,
+            Self::TranscriptionFailed => strings.transcription_failed_title,
+            Self::PasteFailed => strings.paste_failed_title,
+            Self::PasteBlockedElevated => strings.paste_blocked_elevated_title,
+            Self::NoMicrophone => strings.no_input_device_title,
+            Self::MicrophoneSilent => strings.microphone_silent_title,
+            Self::MicPermissionDenied => strings.mic_permission_denied_title,
+            Self::RecordingFailed => strings.recording_failed_title,
+            Self::NoApiKey => strings.no_api_key_title,
+            Self::FileTranscriptionFailed => strings.file_transcription_failed_title,
         }
     }
 }
@@ -253,20 +240,15 @@ mod tests {
         let mut active = Vec::new();
         insert(&mut active, dictation(NoticeCode::PasteFailed));
         insert(&mut active, file(NoticeCode::FileTranscriptionFailed));
-        insert(&mut active, dictation(NoticeCode::PostProcessFailed));
+        insert(&mut active, dictation(NoticeCode::NoApiKey));
 
         assert_eq!(
             active,
             vec![
-                dictation(NoticeCode::PostProcessFailed),
+                dictation(NoticeCode::NoApiKey),
                 file(NoticeCode::FileTranscriptionFailed),
             ]
         );
-    }
-
-    #[test]
-    fn no_model_selected_is_an_error() {
-        assert_eq!(NoticeCode::NoModelSelected.level(), NoticeLevel::Error);
     }
 
     #[test]
@@ -282,25 +264,12 @@ mod tests {
     fn dismissing_spares_a_newer_notice_from_the_same_source() {
         let mut active = vec![dictation(NoticeCode::PasteFailed)];
 
-        let stale = Some(NoticeCode::PostProcessFailed);
+        let stale = Some(NoticeCode::NoApiKey);
         assert!(!remove(&mut active, NoticeSource::Dictation, stale));
         assert_eq!(active, vec![dictation(NoticeCode::PasteFailed)]);
 
         let shown = Some(NoticeCode::PasteFailed);
         assert!(remove(&mut active, NoticeSource::Dictation, shown));
         assert!(active.is_empty());
-    }
-
-    #[test]
-    fn headline_prefers_an_older_error_to_a_newer_warning() {
-        let mut active = Vec::new();
-        assert_eq!(headline(&active), None);
-
-        insert(&mut active, file(NoticeCode::FileTranscriptionFailed));
-        insert(&mut active, dictation(NoticeCode::PostProcessFailed));
-        assert_eq!(
-            headline(&active),
-            Some(&file(NoticeCode::FileTranscriptionFailed))
-        );
     }
 }

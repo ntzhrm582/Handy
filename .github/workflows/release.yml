@@ -1,0 +1,62 @@
+name: 发布
+
+# 推送到 main 时：测试、打包，版本号变了就发布到 Releases。
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+      - uses: oven-sh/setup-bun@v2
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - run: bun install
+      - run: bun run build
+
+      - name: 测试
+        working-directory: src-tauri
+        run: cargo test
+
+      - name: 打包
+        run: bun run tauri build
+
+      - name: 安装并打开一次
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem src-tauri/target/release/bundle/nsis/*.exe | Select-Object -First 1
+          Start-Process $setup.FullName -ArgumentList '/S' -Wait
+          $app = Start-Process "$env:LOCALAPPDATA\Handy Cloud\handy.exe" -PassThru
+          Start-Sleep 20
+          Get-ChildItem "$env:LOCALAPPDATA\com.handycloud.desktop\logs" -ErrorAction SilentlyContinue | Get-Content
+          if ($app.HasExited) { throw "程序打开后退出了：$($app.ExitCode)" }
+          Stop-Process $app
+
+      - name: 发布
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION=$(bun -p "require('./src-tauri/tauri.conf.json').version")
+          if gh release view "v$VERSION" >/dev/null 2>&1; then
+            echo "v$VERSION 已经发布过，跳过"
+            exit 0
+          fi
+          cp src-tauri/target/release/bundle/nsis/*.exe "HandyCloud-Setup-$VERSION.exe"
+          gh release create "v$VERSION" "HandyCloud-Setup-$VERSION.exe" \
+            --target "$GITHUB_SHA" --title "Handy Cloud $VERSION" --notes-file .github/release.md

@@ -10,8 +10,6 @@ use std::path::PathBuf;
 use tauri::AppHandle;
 use tauri_specta::Event;
 
-use crate::language_detection::{LanguageDecision, LanguageSource};
-
 /// Database migrations for transcription history.
 /// Each migration is applied in order. The library tracks which migrations
 /// have been applied using SQLite's user_version pragma.
@@ -41,8 +39,7 @@ const ADDED_COLUMNS: &[&str] = &["source_name", "language", "language_source"];
 
 /// Every column a [`HistoryEntry`] is read from.
 const ENTRY_COLUMNS: &str = "id, file_name, timestamp, saved, title, transcription_text, \
-    post_processed_text, post_process_prompt, post_process_requested, source_name, language, \
-    language_source";
+    source_name";
 
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct PaginatedHistory {
@@ -71,30 +68,15 @@ pub struct HistoryEntry {
     pub saved: bool,
     pub title: String,
     pub transcription_text: String,
-    pub post_processed_text: Option<String>,
-    pub post_process_prompt: Option<String>,
-    pub post_process_requested: bool,
     /// The name of the file this entry was transcribed from; `None` for a
     /// dictation.
     pub source_name: Option<String>,
-    /// The language it was transcribed in, when known.
-    pub language: Option<String>,
-    /// How that language was chosen; `None` before it was recorded.
-    pub language_source: Option<LanguageSource>,
 }
 
 pub struct HistoryManager {
     app_handle: AppHandle,
     recordings_dir: PathBuf,
     db_path: PathBuf,
-}
-
-/// A transcription's language as its two columns.
-fn split_language(language: Option<LanguageDecision>) -> (Option<String>, Option<LanguageSource>) {
-    match language {
-        Some(decision) => (decision.language, Some(decision.source)),
-        None => (None, None),
-    }
 }
 
 impl HistoryManager {
@@ -263,15 +245,7 @@ impl HistoryManager {
             saved: row.get("saved")?,
             title: row.get("title")?,
             transcription_text: row.get("transcription_text")?,
-            post_processed_text: row.get("post_processed_text")?,
-            post_process_prompt: row.get("post_process_prompt")?,
-            post_process_requested: row.get("post_process_requested")?,
             source_name: row.get("source_name")?,
-            language: row.get("language")?,
-            language_source: row
-                .get::<_, Option<String>>("language_source")?
-                .as_deref()
-                .and_then(LanguageSource::parse),
         })
     }
 
@@ -285,12 +259,7 @@ impl HistoryManager {
         &self,
         file_name: String,
         transcription_text: String,
-        post_process_requested: bool,
-        post_processed_text: Option<String>,
-        post_process_prompt: Option<String>,
-        language: Option<LanguageDecision>,
     ) -> Result<HistoryEntry> {
-        let (language, language_source) = split_language(language);
         let entry = self.insert_entry(HistoryEntry {
             id: 0,
             file_name,
@@ -298,37 +267,12 @@ impl HistoryManager {
             saved: false,
             title: String::new(),
             transcription_text,
-            post_processed_text,
-            post_process_prompt,
-            post_process_requested,
             source_name: None,
-            language,
-            language_source,
         })?;
 
         self.cleanup_old_entries()?;
 
         Ok(entry)
-    }
-
-    /// Save the entry for a file whose audio is already at `file_name`.
-    /// Retention never removes it (only deleting it does); never
-    /// post-processed.
-    pub fn save_file_entry(&self, file_name: String, source_name: String) -> Result<HistoryEntry> {
-        self.insert_entry(HistoryEntry {
-            id: 0,
-            file_name,
-            timestamp: Utc::now().timestamp(),
-            saved: false,
-            title: String::new(),
-            transcription_text: String::new(),
-            post_processed_text: None,
-            post_process_prompt: None,
-            post_process_requested: false,
-            source_name: Some(source_name),
-            language: None,
-            language_source: None,
-        })
     }
 
     /// Insert `entry`, filling in its id and title, and announce it.
@@ -343,25 +287,15 @@ impl HistoryManager {
                 saved,
                 title,
                 transcription_text,
-                post_processed_text,
-                post_process_prompt,
-                post_process_requested,
-                source_name,
-                language,
-                language_source
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                source_name
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![
                 &entry.file_name,
                 entry.timestamp,
                 entry.saved,
                 &entry.title,
                 &entry.transcription_text,
-                &entry.post_processed_text,
-                &entry.post_process_prompt,
-                entry.post_process_requested,
                 &entry.source_name,
-                &entry.language,
-                entry.language_source.map(LanguageSource::as_str),
             ],
         )?;
         entry.id = conn.last_insert_rowid();
@@ -385,28 +319,13 @@ impl HistoryManager {
         &self,
         id: i64,
         transcription_text: String,
-        post_processed_text: Option<String>,
-        post_process_prompt: Option<String>,
-        language: Option<LanguageDecision>,
     ) -> Result<HistoryEntry> {
-        let (language, language_source) = split_language(language);
         let conn = self.get_connection()?;
         let updated = conn.execute(
             "UPDATE transcription_history
-             SET transcription_text = ?1,
-                 post_processed_text = ?2,
-                 post_process_prompt = ?3,
-                 language = ?4,
-                 language_source = ?5
-             WHERE id = ?6",
-            params![
-                transcription_text,
-                post_processed_text,
-                post_process_prompt,
-                language,
-                language_source.map(LanguageSource::as_str),
-                id
-            ],
+             SET transcription_text = ?1
+             WHERE id = ?2",
+            params![transcription_text, id],
         )?;
 
         if updated == 0 {
@@ -644,33 +563,6 @@ impl HistoryManager {
         Ok(entry)
     }
 
-    pub async fn toggle_saved_status(&self, id: i64) -> Result<()> {
-        let conn = self.get_connection()?;
-
-        // Get current saved status
-        let current_saved: bool = conn.query_row(
-            "SELECT saved FROM transcription_history WHERE id = ?1",
-            params![id],
-            |row| row.get("saved"),
-        )?;
-
-        let new_saved = !current_saved;
-
-        conn.execute(
-            "UPDATE transcription_history SET saved = ?1 WHERE id = ?2",
-            params![new_saved, id],
-        )?;
-
-        debug!("Toggled saved status for entry {}: {}", id, new_saved);
-
-        // Emit history updated event
-        if let Err(e) = (HistoryUpdatePayload::Toggled { id }).emit(&self.app_handle) {
-            error!("Failed to emit history-updated event: {}", e);
-        }
-
-        Ok(())
-    }
-
     pub fn get_audio_file_path(&self, file_name: &str) -> PathBuf {
         self.recordings_dir.join(file_name)
     }
@@ -823,26 +715,6 @@ mod tests {
     }
 
     #[test]
-    fn reads_the_language_and_ignores_an_unknown_source() {
-        let conn = setup_conn();
-        let latest = |source: &str| {
-            conn.execute(
-                "INSERT INTO transcription_history (file_name, timestamp, title, transcription_text, language, language_source)
-                 VALUES ('a.wav', (SELECT COUNT(*) FROM transcription_history), 'a', 'hallo', 'de', ?1)",
-                [source],
-            )
-            .expect("insert entry");
-            HistoryManager::get_latest_entry_with_conn(&conn)
-                .unwrap()
-                .unwrap()
-        };
-        let entry = latest("detected");
-        assert_eq!(entry.language.as_deref(), Some("de"));
-        assert_eq!(entry.language_source, Some(LanguageSource::Detected));
-        assert_eq!(latest("from_the_future").language_source, None);
-    }
-
-    #[test]
     fn get_latest_entry_returns_none_when_empty() {
         let conn = setup_conn();
         let entry = HistoryManager::get_latest_entry_with_conn(&conn).expect("fetch latest entry");
@@ -861,7 +733,6 @@ mod tests {
 
         assert_eq!(entry.timestamp, 200);
         assert_eq!(entry.transcription_text, "second");
-        assert_eq!(entry.post_processed_text.as_deref(), Some("processed"));
     }
 
     #[test]

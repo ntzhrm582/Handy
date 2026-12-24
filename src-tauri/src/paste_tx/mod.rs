@@ -33,18 +33,11 @@
 
 // The shared transaction state is compiled on all platforms (for the unit
 // tests), but only the macOS/Windows platform modules consume all of it.
-#![cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
 
 use std::time::{Duration, Instant};
 
-#[cfg(target_os = "macos")]
-mod macos;
-#[cfg(target_os = "windows")]
 mod windows;
 
-#[cfg(target_os = "macos")]
-use macos as platform;
-#[cfg(target_os = "windows")]
 use windows as platform;
 
 /// How long after the *last* observed read the transcript stays on the
@@ -190,7 +183,6 @@ pub(crate) fn send_chord(
 /// the caller should fall back to the legacy paste path. On `Ok`, publishing
 /// and chord injection have completed and the guarded restore (plus
 /// auto-submit) finishes asynchronously.
-#[cfg(any(target_os = "macos", target_os = "windows"))]
 pub(crate) fn try_reliable_paste(
     text: &str,
     app_handle: &tauri::AppHandle,

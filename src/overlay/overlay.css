@@ -1,0 +1,82 @@
+:root {
+  color-scheme: light dark;
+  background: transparent;
+  font:
+    13px/1 "Segoe UI",
+    "Microsoft YaHei UI",
+    sans-serif;
+  --accent: light-dark(#17694c, #6cc7a1);
+}
+/* A plain color scheme paints an opaque page behind the pill. */
+html,
+body {
+  background: transparent;
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+}
+#root {
+  height: 100%;
+  display: flex;
+  justify-content: center;
+  align-items: flex-end;
+}
+.pill {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  box-sizing: border-box;
+  height: 40px;
+  padding: 0 14px 0 20px;
+  border-radius: 20px;
+  color: light-dark(#1c2320, #e8ece9);
+  background: light-dark(#ffffff, #242826);
+  border: 1px solid light-dark(#cfd5d1, #434a46);
+  opacity: 0;
+  transition: opacity 200ms ease-out;
+}
+.pill.visible {
+  opacity: 1;
+}
+button {
+  border: 0;
+  padding: 4px;
+  background: none;
+  font: inherit;
+  font-size: 18px;
+  color: light-dark(#66706b, #98a39d);
+  cursor: pointer;
+}
+.notice {
+  font-size: 13px;
+  color: inherit;
+  white-space: nowrap;
+}
+.wave {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 18px;
+  opacity: 0.4;
+}
+.wave.ready {
+  opacity: 1;
+}
+.wave i {
+  width: 4px;
+  border-radius: 2px;
+  background: var(--accent);
+}
+.working {
+  animation: breathe 1.4s ease-in-out infinite;
+}
+@keyframes breathe {
+  50% {
+    opacity: 0.45;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .working {
+    animation: none;
+  }
+}

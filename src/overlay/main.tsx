@@ -1,31 +1,70 @@
-import React from "react";
+import { useEffect, useState } from "react";
 import ReactDOM from "react-dom/client";
 import { listen } from "@tauri-apps/api/event";
-import RecordingOverlay from "./RecordingOverlay";
-import {
-  applyTheme,
-  getStoredTheme,
-  syncThemeFromSettings,
-} from "@/lib/utils/theme";
-import type { Theme } from "@/bindings";
-import "@/i18n";
+import { api, type Notice } from "../api";
+import { NOTICES } from "../text";
+import "./overlay.css";
 
-// A separate webview from the settings window, so the overlay has to set
-// `data-theme` on its own document: last-known theme before render (shared
-// localStorage) to avoid a flash, reconcile with the persisted setting in case
-// the overlay booted first, then follow live changes.
-applyTheme(getStoredTheme());
-syncThemeFromSettings();
-listen<Theme>("theme-changed", (event) => applyTheme(event.payload));
+const BARS = 9;
 
-// The overlay floats over other apps, so a stray right-click must not open the
-// webview's default menu (Reload, Save as, Print, ...). Kept in dev for Inspect.
-if (import.meta.env.PROD) {
-  window.addEventListener("contextmenu", (e) => e.preventDefault());
+/** The small pill at the bottom of the screen while recording. */
+function Overlay() {
+  const [visible, setVisible] = useState(false);
+  const [state, setState] = useState("recording");
+  const [ready, setReady] = useState(false);
+  const [levels, setLevels] = useState<number[]>(Array(BARS).fill(0));
+  const [notice, setNotice] = useState<Notice | null>(null);
+
+  useEffect(() => {
+    const listeners = [
+      listen<Notice>("overlay-notice", ({ payload }) => setNotice(payload)),
+      listen<string>("show-overlay", ({ payload }) => {
+        setState(payload);
+        setVisible(true);
+        if (payload === "recording") {
+          setReady(false);
+          setLevels(Array(BARS).fill(0));
+        }
+      }),
+      listen("hide-overlay", () => setVisible(false)),
+      listen("recording-ready", () => setReady(true)),
+      listen<number[]>("mic-level", ({ payload }) =>
+        setLevels((previous) =>
+          previous.map((v, i) => v * 0.7 + (payload[i] ?? 0) * 0.3),
+        ),
+      ),
+    ];
+    return () => listeners.forEach((l) => l.then((off) => off()));
+  }, []);
+
+  return (
+    <div className={visible ? "pill visible" : "pill"}>
+      {state === "notice" && notice ? (
+        <button className="notice" onClick={() => api.dismissOverlay()}>
+          {NOTICES[notice.code]?.[0] ?? notice.code}
+        </button>
+      ) : (
+        <>
+          {state === "recording" ? (
+            <div className={ready ? "wave ready" : "wave"}>
+              {levels.map((v, i) => (
+                <i
+                  key={i}
+                  style={{ height: Math.min(18, 3 + Math.pow(v, 0.7) * 15) }}
+                />
+              ))}
+            </div>
+          ) : (
+            <span className="working">正在识别</span>
+          )}
+          <button aria-label="取消" onClick={() => api.cancel()}>
+            ×
+          </button>
+        </>
+      )}
+    </div>
+  );
 }
 
-ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
-  <React.StrictMode>
-    <RecordingOverlay />
-  </React.StrictMode>,
-);
+window.addEventListener("contextmenu", (e) => e.preventDefault());
+ReactDOM.createRoot(document.getElementById("root")!).render(<Overlay />);

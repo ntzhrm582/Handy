@@ -1,1 +1,2 @@
-src-tauri/src/catalog/catalog.json -text
+* text=auto eol=lf
+*.nsi text

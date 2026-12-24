@@ -1,357 +1,240 @@
-import {
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useState,
-  useRef,
-  type ReactNode,
-} from "react";
-import { useTranslation } from "react-i18next";
-import { platform } from "@tauri-apps/plugin-os";
-import {
-  checkAccessibilityPermission,
-  checkMicrophonePermission,
-} from "tauri-plugin-macos-permissions-api";
-import "./App.css";
-import SecureInputWarning from "./components/SecureInputWarning";
-import Footer from "./components/footer";
-import { OnboardingFlow } from "./components/onboarding/OnboardingFlow";
-import ModelMigration from "./components/onboarding/ModelMigration";
-import {
-  ReplaceModel,
-  ReturningPermissions,
-} from "./components/onboarding/StandaloneScreens";
-import {
-  clearOnboardingProgress,
-  type OnboardingStep as OnboardingPreviewStep,
-} from "./components/onboarding/onboardingStore";
-import { DebugSettings } from "./components/settings";
-import { ErrorBoundary } from "./components/ErrorBoundary";
-import { FileDropOverlay } from "./components/FileDropOverlay";
-import { Sidebar, SidebarSection, SECTIONS_CONFIG } from "./components/Sidebar";
-import { WhatsNewGate } from "./components/whats-new";
-import { useSettings } from "./hooks/useSettings";
-import { useSettingsStore } from "./stores/settingsStore";
-import { commands } from "@/bindings";
-import { deleteRetiredModel } from "@/lib/models/retired";
-import { NoticePanel } from "@/components/notices/NoticePanel";
-import { getLanguageDirection, initializeRTL } from "@/lib/utils/rtl";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
+import { writeText } from "@tauri-apps/plugin-clipboard-manager";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import { api, type Notice, type Provider, type Settings } from "./api";
+import { History } from "./History";
+import { Shortcut } from "./Shortcut";
+import { NOTICES } from "./text";
 
-// flow is first-run onboarding; the rest are single screens for returning users.
-type OnboardingStep =
-  | "flow"
-  | "permissions"
-  | "migration"
-  | "replaceModel"
-  | "done";
-
-const renderSettingsContent = (
-  section: SidebarSection,
-  onPreviewOnboarding: (step: OnboardingPreviewStep) => void,
-  onRunOnboarding: () => void,
-  onRunModelMigration: () => void,
-) => {
-  if (section === "debug") {
-    return (
-      <DebugSettings
-        onPreviewOnboarding={onPreviewOnboarding}
-        onRunOnboarding={onRunOnboarding}
-        onRunModelMigration={onRunModelMigration}
-      />
-    );
-  }
-
-  const ActiveComponent =
-    SECTIONS_CONFIG[section]?.component || SECTIONS_CONFIG.general.component;
-  return <ActiveComponent />;
+const PROVIDERS: Record<Provider, { name: string; keyUrl: string }> = {
+  gemini: {
+    name: "谷歌 Gemini Transcribe 1",
+    keyUrl: "https://aistudio.google.com/apikey",
+  },
+  elevenlabs: {
+    name: "ElevenLabs Scribe v3",
+    keyUrl: "https://elevenlabs.io/app/settings/api-keys",
+  },
 };
 
-function App() {
-  const { t, i18n } = useTranslation();
-  const [onboardingStep, setOnboardingStep] = useState<OnboardingStep | null>(
-    null,
+export default function App() {
+  const [settings, setSettings] = useState<Settings | null>(null);
+  const [notices, setNotices] = useState<Notice[]>([]);
+  const [micDenied, setMicDenied] = useState(false);
+  const [error, setError] = useState("");
+  const started = useRef(false);
+
+  const refresh = useCallback(
+    () => api.settings().then(setSettings, (e) => setError(String(e))),
+    [],
   );
-  const [onboardingPreview, setOnboardingPreview] =
-    useState<OnboardingPreviewStep | null>(null);
-  // Set when a returning user's selected model is a retired (ONNX) model that
-  // is still on disk: they must update it before the app can transcribe.
-  const [migrationModelId, setMigrationModelId] = useState<string | null>(null);
-  const [currentSection, setCurrentSection] =
-    useState<SidebarSection>("general");
-  const showHistory = useCallback(() => setCurrentSection("history"), []);
-  const { settings, updateSetting } = useSettings();
-  const direction = getLanguageDirection(i18n.language);
-  const refreshAudioDevices = useSettingsStore(
-    (state) => state.refreshAudioDevices,
+  /** Runs a change, then shows what was really saved. */
+  const save = useCallback(
+    async (change: Promise<unknown>) => {
+      setError("");
+      await change.catch((e) => setError(String(e)));
+      await refresh();
+    },
+    [refresh],
   );
-  const refreshOutputDevices = useSettingsStore(
-    (state) => state.refreshOutputDevices,
-  );
-  const hasCompletedPostOnboardingInit = useRef(false);
-  const settingsScrollRef = useRef<HTMLDivElement>(null);
-  // Reset the scroll position whenever the active section changes.
-  useLayoutEffect(() => {
-    settingsScrollRef.current?.scrollTo({ top: 0 });
-  }, [currentSection]);
 
   useEffect(() => {
-    checkOnboardingStatus();
+    if (started.current) return;
+    started.current = true;
+    refresh();
+    api.start().catch((e) => setError(String(e)));
+    api.notices().then(setNotices, console.error);
+    listen<{ notices: Notice[] }>("notices-changed", ({ payload }) =>
+      setNotices(payload.notices),
+    );
+  }, [refresh]);
+
+  useEffect(() => {
+    const check = () =>
+      api
+        .microphoneAccess()
+        .then((s) => setMicDenied(s.supported && s.overall_access === "denied"))
+        .catch(console.error);
+    check();
+    window.addEventListener("focus", check);
+    return () => window.removeEventListener("focus", check);
   }, []);
 
-  // Initialize RTL direction when language changes
-  useEffect(() => {
-    initializeRTL(i18n.language);
-  }, [i18n.language]);
+  if (!settings) return error ? <p className="alert">{error}</p> : null;
 
-  // Initialize Enigo, shortcuts, and refresh audio devices when main app loads
-  useEffect(() => {
-    if (onboardingStep === "done" && !hasCompletedPostOnboardingInit.current) {
-      hasCompletedPostOnboardingInit.current = true;
-      Promise.all([
-        commands.initializeEnigo(),
-        commands.initializeShortcuts(),
-      ]).catch((e) => {
-        console.warn("Failed to initialize:", e);
-      });
-      refreshAudioDevices();
-      refreshOutputDevices();
-    }
-  }, [onboardingStep, refreshAudioDevices, refreshOutputDevices]);
-
-  // Handle keyboard shortcuts for debug mode toggle
-  useEffect(() => {
-    const handleKeyDown = (event: KeyboardEvent) => {
-      // Check for Ctrl+Shift+D (Windows/Linux) or Cmd+Shift+D (macOS)
-      const isDebugShortcut =
-        event.shiftKey &&
-        event.key.toLowerCase() === "d" &&
-        (event.ctrlKey || event.metaKey);
-
-      if (isDebugShortcut) {
-        event.preventDefault();
-        const currentDebugMode = settings?.debug_mode ?? false;
-        updateSetting("debug_mode", !currentDebugMode);
-      }
-    };
-
-    // Add event listener when component mounts
-    document.addEventListener("keydown", handleKeyDown);
-
-    // Cleanup event listener when component unmounts
-    return () => {
-      document.removeEventListener("keydown", handleKeyDown);
-    };
-  }, [settings?.debug_mode, updateSetting]);
-
-  const revealMainWindowForPermissions = async () => {
-    try {
-      await commands.showMainWindowCommand();
-    } catch (e) {
-      console.warn("Failed to show main window for permission onboarding:", e);
-    }
-  };
-
-  const getMigrationModelId = async (
-    selectedModel: string,
-  ): Promise<string | null> => {
-    const retired = await commands.getRetiredModels();
-    return retired.some((m) => m.id === selectedModel) ? selectedModel : null;
-  };
-
-  // Returning users land in the app unless their model needs updating. The
-  // window may start hidden, so bring it forward for the update screen.
-  const finishReturningUser = async (retiredModelId: string | null) => {
-    if (retiredModelId) {
-      await revealMainWindowForPermissions();
-      setOnboardingStep("migration");
-    } else {
-      setOnboardingStep("done");
-    }
-  };
-
-  const checkOnboardingStatus = async () => {
-    try {
-      const settingsResult = await commands.getAppSettings();
-      const hasCompletedOnboarding =
-        settingsResult.status === "ok" &&
-        settingsResult.data.onboarding_completed === true;
-      const currentPlatform = platform();
-
-      if (hasCompletedOnboarding) {
-        // Returning user - check if they need to grant permissions first
-        const retiredModelId = await getMigrationModelId(
-          settingsResult.data.selected_model ?? "",
-        );
-        setMigrationModelId(retiredModelId);
-
-        if (currentPlatform === "macos") {
-          try {
-            const [hasAccessibility, hasMicrophone] = await Promise.all([
-              checkAccessibilityPermission(),
-              checkMicrophonePermission(),
-            ]);
-            if (!hasAccessibility || !hasMicrophone) {
-              await revealMainWindowForPermissions();
-              setOnboardingStep("permissions");
-              return;
-            }
-          } catch (e) {
-            console.warn("Failed to check macOS permissions:", e);
-            // If we can't check, proceed to main app and let them fix it there
-          }
-        }
-
-        if (currentPlatform === "windows") {
-          try {
-            const microphoneStatus =
-              await commands.getWindowsMicrophonePermissionStatus();
-            if (
-              microphoneStatus.supported &&
-              microphoneStatus.overall_access === "denied"
-            ) {
-              await revealMainWindowForPermissions();
-              setOnboardingStep("permissions");
-              return;
-            }
-          } catch (e) {
-            console.warn("Failed to check Windows microphone permissions:", e);
-            // If we can't check, proceed to main app and let them fix it there
-          }
-        }
-
-        await finishReturningUser(retiredModelId);
-      } else {
-        // New user - start full onboarding
-        setOnboardingStep("flow");
-      }
-    } catch (error) {
-      console.error("Failed to check onboarding status:", error);
-      setOnboardingStep("flow");
-    }
-  };
-
-  // Debug: the real onboarding from Welcome, for testing it end to end.
-  const runOnboarding = () => {
-    clearOnboardingProgress();
-    setOnboardingStep("flow");
-  };
-
-  // Debug: the real model migration screen. It leads with the selected model
-  // if that's retired, otherwise with the first retired model on disk.
-  const runModelMigration = async () => {
-    const retired = await commands.getRetiredModels();
-    if (retired.length === 0) {
-      console.info("Model migration: no old-format models on disk");
-      return;
-    }
-    const selected = settings?.selected_model;
-    setMigrationModelId(
-      retired.find((m) => m.id === selected)?.id ?? retired[0].id,
-    );
-    setOnboardingStep("migration");
-  };
-
-  const handleModelSelected = async () => {
-    // Reached when the user picks a different model instead of updating.
-    for (const model of await commands.getRetiredModels()) {
-      await deleteRetiredModel(model.id);
-    }
-    setOnboardingStep("done");
-  };
-
-  // Still checking onboarding status
-  if (onboardingStep === null) {
-    return null;
-  }
-
-  // Select the content for the current step. NoticePanel is rendered once,
-  // beside this node, so errors surface on every step, including onboarding.
-  let content: ReactNode;
-  if (onboardingPreview) {
-    // Previews render in the same top-level slot as real onboarding, inert:
-    // no prompts, downloads or setting writes.
-    content = (
-      <>
-        <OnboardingFlow
-          preview
-          previewStep={onboardingPreview}
-          onComplete={() => setOnboardingPreview(null)}
-        />
-        <button
-          type="button"
-          onClick={() => setOnboardingPreview(null)}
-          className="fixed top-4 end-4 z-50 rounded-lg border border-line bg-background px-4 py-2 text-sm font-medium text-text shadow-lg hover:bg-logo-primary/20 cursor-pointer"
-        >
-          {t("settings.debug.onboardingPreview.exitButton")}
-        </button>
-      </>
-    );
-  } else if (onboardingStep === "flow") {
-    content = <OnboardingFlow onComplete={() => setOnboardingStep("done")} />;
-  } else if (onboardingStep === "permissions") {
-    content = (
-      <ReturningPermissions
-        onComplete={() => finishReturningUser(migrationModelId)}
-      />
-    );
-  } else if (onboardingStep === "migration" && migrationModelId) {
-    content = (
-      <ModelMigration
-        inUseModelId={migrationModelId}
-        onComplete={() => setOnboardingStep("done")}
-        onChooseAnother={() => setOnboardingStep("replaceModel")}
-      />
-    );
-  } else if (onboardingStep === "replaceModel") {
-    content = (
-      <ReplaceModel
-        onBack={() => setOnboardingStep("migration")}
-        onComplete={handleModelSelected}
-      />
-    );
-  } else {
-    content = (
-      <div
-        dir={direction}
-        className="h-screen flex flex-col select-none cursor-default"
-      >
-        <ErrorBoundary context="What's New">
-          <WhatsNewGate />
-        </ErrorBoundary>
-        {/* Main content area that takes remaining space */}
-        <div className="flex-1 flex overflow-hidden">
-          <Sidebar
-            activeSection={currentSection}
-            onSectionChange={setCurrentSection}
-          />
-          {/* Scrollable content area */}
-          <div className="flex-1 flex flex-col overflow-hidden">
-            <div ref={settingsScrollRef} className="flex-1 overflow-y-auto">
-              <div className="flex flex-col items-center p-4 gap-4">
-                <SecureInputWarning />
-                {renderSettingsContent(
-                  currentSection,
-                  setOnboardingPreview,
-                  runOnboarding,
-                  runModelMigration,
-                )}
-              </div>
-            </div>
-          </div>
-        </div>
-        {/* Fixed footer at bottom */}
-        <Footer onShowHistory={showHistory} />
-        <FileDropOverlay onDropped={showHistory} />
-      </div>
-    );
-  }
+  const provider = settings.cloud_provider;
+  const key = settings.cloud_api_keys[provider] ?? "";
 
   return (
-    <>
-      {content}
-      <NoticePanel />
-    </>
+    <main>
+      <Shortcut
+        binding={settings.bindings.transcribe.current_binding}
+        ready={key !== ""}
+        onChanged={refresh}
+        onError={setError}
+      />
+
+      {error && (
+        <div className="alert">
+          <p>{error}</p>
+          <button onClick={() => setError("")}>知道了</button>
+        </div>
+      )}
+      {micDenied && (
+        <div className="alert">
+          <p>
+            <b>麦克风被禁用</b>
+            {NOTICES.MicPermissionDenied[1]}
+          </p>
+          <button onClick={() => api.openMicrophoneSettings()}>打开设置</button>
+        </div>
+      )}
+      {notices
+        // The page already says these two.
+        .filter((n) => n.code !== "NoApiKey")
+        .filter((n) => !(micDenied && n.code === "MicPermissionDenied"))
+        .map((notice) => {
+          const [title, help] = NOTICES[notice.code] ?? [notice.code, ""];
+          return (
+            <div className="alert" key={notice.source}>
+              <p>
+                <b>{title}</b>
+                {help}
+                {notice.detail && <small>{notice.detail}</small>}
+              </p>
+              <button onClick={() => api.dismissNotice(notice)}>知道了</button>
+            </div>
+          );
+        })}
+
+      <section className="settings">
+        <label>
+          <span>识别服务</span>
+          <select
+            value={provider}
+            onChange={(e) => save(api.setProvider(e.target.value as Provider))}
+          >
+            {Object.entries(PROVIDERS).map(([id, { name }]) => (
+              <option key={id} value={id}>
+                {name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <ApiKey
+          key={provider}
+          saved={key}
+          keyUrl={PROVIDERS[provider].keyUrl}
+          onSave={(value) => save(api.setApiKey(provider, value))}
+        />
+        <Microphone
+          selected={settings.selected_microphone}
+          onSelect={(name) => save(api.setMicrophone(name))}
+        />
+        <Words
+          saved={settings.custom_words}
+          onSave={(words) => save(api.setWords(words))}
+        />
+      </section>
+
+      <History onCopy={writeText} onError={setError} />
+    </main>
   );
 }
 
-export default App;
+function ApiKey(props: {
+  saved: string;
+  keyUrl: string;
+  onSave: (key: string) => void;
+}) {
+  const [value, setValue] = useState(props.saved);
+  const commit = () => {
+    if (value.trim() !== props.saved) props.onSave(value.trim());
+  };
+  return (
+    <div className="row">
+      <label htmlFor="key">API Key</label>
+      <div className="key">
+        <input
+          id="key"
+          type="password"
+          value={value}
+          placeholder="粘贴到这里"
+          autoComplete="off"
+          onChange={(e) => setValue(e.target.value)}
+          onBlur={commit}
+          onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
+        />
+        {!props.saved && (
+          <button onClick={() => openUrl(props.keyUrl)}>去获取</button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function Microphone(props: {
+  selected: string | null;
+  onSelect: (name: string) => void;
+}) {
+  const [names, setNames] = useState<string[]>([]);
+  const load = () =>
+    api
+      .microphones()
+      .then((all) =>
+        setNames(all.filter((d) => d.index !== "default").map((d) => d.name)),
+      )
+      .catch(console.error);
+  useEffect(() => {
+    load();
+  }, []);
+
+  const { selected } = props;
+  return (
+    <label>
+      <span>麦克风</span>
+      <select
+        value={selected ?? "default"}
+        onFocus={load}
+        onChange={(e) => props.onSelect(e.target.value)}
+      >
+        <option value="default">跟随系统</option>
+        {selected && !names.includes(selected) && (
+          <option value={selected}>{selected}（未连接）</option>
+        )}
+        {[...new Set(names)].map((name) => (
+          <option key={name}>{name}</option>
+        ))}
+      </select>
+    </label>
+  );
+}
+
+function Words(props: { saved: string[]; onSave: (words: string[]) => void }) {
+  const [value, setValue] = useState(props.saved.join("，"));
+  const commit = () => {
+    const words = [
+      ...new Set(
+        value
+          .split(/[,，、\n]/)
+          .map((word) => word.trim())
+          .filter(Boolean),
+      ),
+    ];
+    setValue(words.join("，"));
+    if (words.join("\n") !== props.saved.join("\n")) props.onSave(words);
+  };
+  return (
+    <label>
+      <span>常用词</span>
+      <textarea
+        rows={2}
+        value={value}
+        placeholder="人名、产品名等容易认错的词，用逗号隔开"
+        onChange={(e) => setValue(e.target.value)}
+        onBlur={commit}
+      />
+    </label>
+  );
+}

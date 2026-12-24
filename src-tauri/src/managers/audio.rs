@@ -4,12 +4,10 @@ use crate::audio_toolkit::{
         frames_for_duration_ms, EarshotVad, SmoothedVad, VAD_OFFLINE_HANGOVER_MS, VAD_ONSET_MS,
         VAD_PREFILL_MS, VAD_STREAMING_HANGOVER_MS,
     },
-    CaptureSink, CaptureVad, SileroVad, SpeechScorer, VadPolicy, VoiceActivityDetector,
+    CaptureSink, CaptureVad, SpeechScorer, VadPolicy, VoiceActivityDetector,
 };
-use crate::helpers::clamshell;
-use crate::managers::transcription::StreamRouter;
 use crate::notices::NoticeCode;
-use crate::settings::{get_settings, write_settings, AppSettings, VadBackend};
+use crate::settings::{get_settings, write_settings, AppSettings};
 use crate::utils;
 use handy_recorder::{Channels, EndReason, ErrorKind, Recorder, RecorderConfig, StartError};
 use log::{debug, error, info, trace, warn};
@@ -19,7 +17,6 @@ use std::time::{Duration, Instant};
 use tauri::{Emitter, Manager};
 
 const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
-const SILERO_VAD_THRESHOLD: f32 = 0.3;
 const EARSHOT_VAD_THRESHOLD: f32 = 0.5;
 
 fn set_mute(mute: bool) {
@@ -30,7 +27,6 @@ fn set_mute(mute: bool) {
     // - macOS: works on most standard setups via AppleScript.
     // If unsupported, fails silently.
 
-    #[cfg(target_os = "windows")]
     {
         unsafe {
             use windows::Win32::{
@@ -65,149 +61,6 @@ fn set_mute(mute: bool) {
             let _ = volume_interface.SetMute(mute, std::ptr::null());
         }
     }
-
-    #[cfg(target_os = "linux")]
-    {
-        use std::process::Command;
-
-        let mute_val = if mute { "1" } else { "0" };
-        let amixer_state = if mute { "mute" } else { "unmute" };
-
-        // Try multiple backends to increase compatibility
-        // 1. PipeWire (wpctl)
-        if Command::new("wpctl")
-            .args(["set-mute", "@DEFAULT_AUDIO_SINK@", mute_val])
-            .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false)
-        {
-            return;
-        }
-
-        // 2. PulseAudio (pactl)
-        if Command::new("pactl")
-            .args(["set-sink-mute", "@DEFAULT_SINK@", mute_val])
-            .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false)
-        {
-            return;
-        }
-
-        // 3. ALSA (amixer)
-        let _ = Command::new("amixer")
-            .args(["set", "Master", amixer_state])
-            .output();
-    }
-
-    #[cfg(target_os = "macos")]
-    {
-        if !macos_output_mute::set(mute) {
-            use std::process::Command;
-            debug!("Output device has no mute switch CoreAudio can set; using osascript");
-            let script = format!(
-                "set volume output muted {}",
-                if mute { "true" } else { "false" }
-            );
-            let _ = Command::new("osascript").args(["-e", &script]).output();
-        }
-    }
-}
-
-/// The default output device's mute switch, through CoreAudio. It is the same
-/// switch AppleScript's `output muted` uses, but takes well under a
-/// millisecond instead of about 140 ms per osascript run.
-#[cfg(target_os = "macos")]
-mod macos_output_mute {
-    use std::ffi::c_void;
-
-    #[repr(C)]
-    struct PropertyAddress {
-        selector: u32,
-        scope: u32,
-        element: u32,
-    }
-
-    const fn fourcc(code: &[u8; 4]) -> u32 {
-        u32::from_be_bytes(*code)
-    }
-
-    const SYSTEM_OBJECT: u32 = 1;
-    const DEFAULT_OUTPUT_DEVICE: PropertyAddress = PropertyAddress {
-        selector: fourcc(b"dOut"),
-        scope: fourcc(b"glob"),
-        element: 0,
-    };
-    const OUTPUT_MUTE: PropertyAddress = PropertyAddress {
-        selector: fourcc(b"mute"),
-        scope: fourcc(b"outp"),
-        element: 0,
-    };
-
-    #[link(name = "CoreAudio", kind = "framework")]
-    unsafe extern "C" {
-        fn AudioObjectGetPropertyData(
-            object: u32,
-            address: *const PropertyAddress,
-            qualifier_size: u32,
-            qualifier: *const c_void,
-            data_size: *mut u32,
-            data: *mut c_void,
-        ) -> i32;
-        fn AudioObjectSetPropertyData(
-            object: u32,
-            address: *const PropertyAddress,
-            qualifier_size: u32,
-            qualifier: *const c_void,
-            data_size: u32,
-            data: *const c_void,
-        ) -> i32;
-    }
-
-    fn read_u32(object: u32, address: &PropertyAddress) -> Option<u32> {
-        let mut value = 0_u32;
-        let mut size = std::mem::size_of::<u32>() as u32;
-        // SAFETY: value is a u32 and size says so. CoreAudio writes at most size bytes.
-        let status = unsafe {
-            AudioObjectGetPropertyData(
-                object,
-                address,
-                0,
-                std::ptr::null(),
-                &mut size,
-                (&mut value as *mut u32).cast(),
-            )
-        };
-        (status == 0).then_some(value)
-    }
-
-    fn default_output_device() -> Option<u32> {
-        read_u32(SYSTEM_OBJECT, &DEFAULT_OUTPUT_DEVICE).filter(|&id| id != 0)
-    }
-
-    pub fn get() -> Option<bool> {
-        read_u32(default_output_device()?, &OUTPUT_MUTE).map(|v| v != 0)
-    }
-
-    /// Returns false when the device has no mute switch CoreAudio can set.
-    pub fn set(mute: bool) -> bool {
-        let Some(device) = default_output_device() else {
-            return false;
-        };
-        let value = u32::from(mute);
-        // SAFETY: value is a u32 and the size passed says so.
-        let status = unsafe {
-            AudioObjectSetPropertyData(
-                device,
-                &OUTPUT_MUTE,
-                0,
-                std::ptr::null(),
-                std::mem::size_of::<u32>() as u32,
-                (&value as *const u32).cast(),
-            )
-        };
-        status == 0
-    }
 }
 
 /// Reads the current system output mute state, mirroring `set_mute`'s backends.
@@ -216,7 +69,6 @@ mod macos_output_mute {
 /// `None` when it couldn't (unsupported platform, missing CLI tools, or an
 /// error). Callers treat `None` as "unknown" and fall back to unmuting on stop,
 /// so we never strand the user's audio muted.
-#[cfg(target_os = "windows")]
 fn get_mute() -> Option<bool> {
     unsafe {
         use windows::Win32::{
@@ -241,86 +93,6 @@ fn get_mute() -> Option<bool> {
 
         Some(volume_interface.GetMute().ok()?.as_bool())
     }
-}
-
-#[cfg(target_os = "linux")]
-fn get_mute() -> Option<bool> {
-    use std::process::Command;
-
-    // 1. PipeWire (wpctl): prints "[MUTED]" in the volume line when muted.
-    if let Ok(out) = Command::new("wpctl")
-        .args(["get-volume", "@DEFAULT_AUDIO_SINK@"])
-        .output()
-    {
-        if out.status.success() {
-            return Some(String::from_utf8_lossy(&out.stdout).contains("[MUTED]"));
-        }
-    }
-
-    // 2. PulseAudio (pactl): prints "Mute: yes" / "Mute: no".
-    // Force LC_ALL=C so a localized system still emits the parseable English
-    // "yes"/"no" instead of e.g. "ja"/"nein".
-    if let Ok(out) = Command::new("pactl")
-        .env("LC_ALL", "C")
-        .args(["get-sink-mute", "@DEFAULT_SINK@"])
-        .output()
-    {
-        if out.status.success() {
-            let s = String::from_utf8_lossy(&out.stdout).to_lowercase();
-            if s.contains("yes") {
-                return Some(true);
-            }
-            if s.contains("no") {
-                return Some(false);
-            }
-        }
-    }
-
-    // 3. ALSA (amixer): prints "[off]" for muted channels, "[on]" otherwise.
-    // LC_ALL=C keeps the "[on]"/"[off]" tokens stable across locales.
-    if let Ok(out) = Command::new("amixer")
-        .env("LC_ALL", "C")
-        .args(["get", "Master"])
-        .output()
-    {
-        if out.status.success() {
-            let s = String::from_utf8_lossy(&out.stdout);
-            if s.contains("[off]") {
-                return Some(true);
-            }
-            if s.contains("[on]") {
-                return Some(false);
-            }
-        }
-    }
-
-    None
-}
-
-#[cfg(target_os = "macos")]
-fn get_mute() -> Option<bool> {
-    use std::process::Command;
-
-    if let Some(muted) = macos_output_mute::get() {
-        return Some(muted);
-    }
-    let out = Command::new("osascript")
-        .args(["-e", "output muted of (get volume settings)"])
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    match String::from_utf8_lossy(&out.stdout).trim() {
-        "true" => Some(true),
-        "false" => Some(false),
-        _ => None,
-    }
-}
-
-#[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
-fn get_mute() -> Option<bool> {
-    None
 }
 
 /// Restores the system mute state after our forced mute, given the state
@@ -361,13 +133,10 @@ struct MuteState {
     prev_muted: Option<bool>,
 }
 
-/// The persisted microphone preference currently in effect. Clamshell and
-/// regular selections are kept distinct so losing a clamshell-only device does
-/// not erase the user's normal microphone preference.
+/// The persisted microphone preference currently in effect.
 enum DesiredMicrophone {
     Default,
     Selected(String),
-    Clamshell(String),
 }
 
 /// Result of resolving the persisted preference to a recorder device ID.
@@ -423,74 +192,28 @@ pub fn recording_notice_code(error: &anyhow::Error) -> NoticeCode {
 
 /* ──────────────────────────────────────────────────────────────── */
 
-/// A fresh detector for `backend`, without Handy's smoothing: what a
-/// recording's VAD wraps, and what scores audio for long-form chunking, so
-/// every path uses the selected backend.
-pub fn create_detector(
-    backend: VadBackend,
-    app_handle: &tauri::AppHandle,
-) -> Result<Box<dyn SpeechScorer>, anyhow::Error> {
-    Ok(match backend {
-        VadBackend::Silero => {
-            let vad_path = app_handle
-                .path()
-                .resolve(
-                    "resources/models/silero-vad-v6.2-F32.gguf",
-                    tauri::path::BaseDirectory::Resource,
-                )
-                .map_err(|e| anyhow::anyhow!("Failed to resolve VAD path: {e}"))?;
-            Box::new(
-                SileroVad::new(vad_path, SILERO_VAD_THRESHOLD)
-                    .map_err(|e| anyhow::anyhow!("Failed to create SileroVad: {e}"))?,
-            )
-        }
-        VadBackend::Earshot => Box::new(
-            EarshotVad::new(EARSHOT_VAD_THRESHOLD)
-                .map_err(|e| anyhow::anyhow!("Failed to create EarshotVad: {e}"))?,
-        ),
-    })
+/// A fresh detector without Handy's smoothing: what a recording's VAD wraps,
+/// and what decides where long audio is cut.
+pub fn create_detector() -> Result<Box<dyn SpeechScorer>, anyhow::Error> {
+    Ok(Box::new(EarshotVad::new(EARSHOT_VAD_THRESHOLD).map_err(
+        |e| anyhow::anyhow!("Failed to create EarshotVad: {e}"),
+    )?))
 }
 
-/// A detector for `backend` with a recording's smoothing (pre-roll, onset,
-/// offline hangover): what keeps speech in a recording, and what cuts the
-/// silence out of other audio the same way.
-pub fn create_smoothed_detector(
-    backend: VadBackend,
-    app_handle: &tauri::AppHandle,
-) -> Result<SmoothedVad, anyhow::Error> {
-    let detector: Box<dyn VoiceActivityDetector> = create_detector(backend, app_handle)?;
-
-    // Earshot uses 16 ms frames while Silero uses 32 ms. Convert the existing
-    // time-based capture profile to each detector's frame size so selecting a
-    // backend does not shorten pre-roll, onset, or post-speech audio.
+fn create_capture_vad() -> Result<CaptureVad, anyhow::Error> {
+    let detector: Box<dyn VoiceActivityDetector> = create_detector()?;
     let frame_samples = detector.frame_samples();
-    Ok(SmoothedVad::new(
+    let offline_hangover_frames = frames_for_duration_ms(VAD_OFFLINE_HANGOVER_MS, frame_samples);
+    let smoothed_vad = SmoothedVad::new(
         detector,
         frames_for_duration_ms(VAD_PREFILL_MS, frame_samples),
-        frames_for_duration_ms(VAD_OFFLINE_HANGOVER_MS, frame_samples),
+        offline_hangover_frames,
         frames_for_duration_ms(VAD_ONSET_MS, frame_samples),
-    ))
-}
-
-fn create_capture_vad(
-    backend: VadBackend,
-    app_handle: &tauri::AppHandle,
-) -> Result<CaptureVad, anyhow::Error> {
-    let smoothed_vad = create_smoothed_detector(backend, app_handle)?;
-    let frame_samples = smoothed_vad.frame_samples();
-    let offline_hangover_frames = frames_for_duration_ms(VAD_OFFLINE_HANGOVER_MS, frame_samples);
-    let streaming_hangover_frames =
-        frames_for_duration_ms(VAD_STREAMING_HANGOVER_MS, frame_samples);
-
-    info!(
-        "Initialized {:?} VAD backend ({} samples/frame)",
-        backend, frame_samples
     );
-
     Ok(CaptureVad::new(
         Box::new(smoothed_vad),
         offline_hangover_frames,
-        streaming_hangover_frames,
+        frames_for_duration_ms(VAD_STREAMING_HANGOVER_MS, frame_samples),
     ))
 }
 
@@ -500,14 +223,12 @@ fn create_capture_vad(
 fn microphone_config(
     device: Option<String>,
     channel: Option<u16>,
-    take_headset: bool,
     frames_per_chunk: usize,
 ) -> RecorderConfig {
     RecorderConfig {
         device,
         channels: channel.map_or(Channels::MixToMono, Channels::Only),
         frames_per_chunk: Some(frames_per_chunk),
-        take_headset,
         ..RecorderConfig::speech()
     }
 }
@@ -528,23 +249,12 @@ fn open_microphone(config: RecorderConfig) -> Result<OpenMicrophone, handy_recor
 fn open_microphone_on_channel(
     device: Option<String>,
     channel: Option<u16>,
-    take_headset: bool,
     frames_per_chunk: usize,
 ) -> Result<OpenMicrophone, handy_recorder::Error> {
-    match open_microphone(microphone_config(
-        device.clone(),
-        channel,
-        take_headset,
-        frames_per_chunk,
-    )) {
+    match open_microphone(microphone_config(device.clone(), channel, frames_per_chunk)) {
         Err(error) if error.kind() == ErrorKind::InvalidChannel => {
             warn!("{error}; averaging all input channels instead");
-            open_microphone(microphone_config(
-                device,
-                None,
-                take_headset,
-                frames_per_chunk,
-            ))
+            open_microphone(microphone_config(device, None, frames_per_chunk))
         }
         result => result,
     }
@@ -583,13 +293,8 @@ pub struct AudioRecordingManager {
     /// Held here rather than read from settings, which are persisted only
     /// after a channel change reopens successfully.
     selected_channel: Arc<Mutex<Option<u16>>>,
-    /// Hold a Bluetooth headset on this Mac while recording. Held here for
-    /// the same reason as `selected_channel`.
-    airpods_mode: Arc<AtomicBool>,
-    /// Spectrum levels for the overlay.
     on_levels: LevelCallback,
-    /// VAD-passed frames for live streaming, via a shared `StreamRouter`
-    /// (captured directly, not via Tauri state — see its docs).
+    /// VAD-passed frames as they arrive. Unused: recordings go out whole.
     on_audio: AudioFrameCallback,
     is_open: Arc<Mutex<bool>>,
     is_recording: Arc<Mutex<bool>>,
@@ -620,10 +325,7 @@ pub struct AudioRecordingManager {
 impl AudioRecordingManager {
     /* ---------- construction ------------------------------------------------ */
 
-    pub fn new(
-        app: &tauri::AppHandle,
-        stream_router: Arc<StreamRouter>,
-    ) -> Result<Self, anyhow::Error> {
+    pub fn new(app: &tauri::AppHandle) -> Result<Self, anyhow::Error> {
         let settings = get_settings(app);
         let mode = if settings.always_on_microphone {
             MicrophoneMode::AlwaysOn
@@ -635,7 +337,7 @@ impl AudioRecordingManager {
             let app_handle = app.clone();
             Arc::new(move |levels| utils::emit_levels(&app_handle, &levels))
         };
-        let on_audio: AudioFrameCallback = Arc::new(move |frame| stream_router.feed(frame));
+        let on_audio: AudioFrameCallback = Arc::new(|_frame| {});
 
         let manager = Self {
             state: Arc::new(Mutex::new(RecordingState::Idle)),
@@ -645,7 +347,6 @@ impl AudioRecordingManager {
             recorder: Arc::new(Mutex::new(None)),
             vad: Arc::new(Mutex::new(VadSlot::Unloaded)),
             selected_channel: Arc::new(Mutex::new(settings.selected_channel)),
-            airpods_mode: Arc::new(AtomicBool::new(settings.airpods_mode)),
             on_levels,
             on_audio,
             is_open: Arc::new(Mutex::new(false)),
@@ -669,22 +370,8 @@ impl AudioRecordingManager {
 
     /* ---------- helper methods --------------------------------------------- */
 
-    /// The persisted microphone preference currently in effect. Only runs the
-    /// clamshell probe (an `ioreg` subprocess, ~10-20ms) when a clamshell
-    /// microphone is actually configured.
+    /// The persisted microphone preference currently in effect.
     fn desired_microphone(&self, settings: &AppSettings) -> DesiredMicrophone {
-        if let Some(clamshell_microphone) = &settings.clamshell_microphone {
-            let clamshell_started = Instant::now();
-            let is_clamshell = clamshell::is_clamshell().unwrap_or(false);
-            debug!(
-                "device resolve: clamshell_check={:?} (clamshell={})",
-                clamshell_started.elapsed(),
-                is_clamshell
-            );
-            if is_clamshell {
-                return DesiredMicrophone::Clamshell(clamshell_microphone.clone());
-            }
-        }
         match &settings.selected_microphone {
             Some(name) => DesiredMicrophone::Selected(name.clone()),
             None => DesiredMicrophone::Default,
@@ -707,7 +394,6 @@ impl AudioRecordingManager {
                 };
             }
             DesiredMicrophone::Selected(name) => (name.clone(), Some(name)),
-            DesiredMicrophone::Clamshell(name) => (name, None),
         };
 
         // Cache hit: skip the enumeration. A stale ID (device unplugged)
@@ -810,8 +496,7 @@ impl AudioRecordingManager {
     pub fn preload_vad(&self) -> Result<(), anyhow::Error> {
         let mut vad = self.vad.lock().unwrap();
         if matches!(*vad, VadSlot::Unloaded) {
-            let settings = get_settings(&self.app_handle);
-            *vad = VadSlot::Idle(create_capture_vad(settings.vad_backend, &self.app_handle)?);
+            *vad = VadSlot::Idle(create_capture_vad()?);
         }
         Ok(())
     }
@@ -956,7 +641,7 @@ impl AudioRecordingManager {
             }
         }
 
-        // Get the selected device from settings, considering clamshell mode.
+        // Get the selected device from settings.
         // No pre-flight enumeration here: when nothing is configured the
         // recorder resolves the system default itself, and a machine with no
         // input devices at all fails inside open() with `DeviceUnavailable`.
@@ -972,12 +657,10 @@ impl AudioRecordingManager {
         let vad_elapsed = vad_started.elapsed();
 
         let channel = *self.selected_channel.lock().unwrap();
-        let take_headset = self.airpods_mode.load(Ordering::Acquire);
         let open_started = Instant::now();
         let microphone = match open_microphone_on_channel(
             resolution.device.clone(),
             channel,
-            take_headset,
             frames_per_chunk,
         ) {
             Err(first_err) if resolution.from_cache => {
@@ -987,12 +670,7 @@ impl AudioRecordingManager {
                 warn!("Recorder open failed ({first_err}); re-resolving device and retrying once");
                 self.invalidate_device_cache();
                 resolution = self.resolve_microphone_device(&settings);
-                open_microphone_on_channel(
-                    resolution.device.clone(),
-                    channel,
-                    take_headset,
-                    frames_per_chunk,
-                )
+                open_microphone_on_channel(resolution.device.clone(), channel, frames_per_chunk)
             }
             result => result,
         }?;
@@ -1096,29 +774,6 @@ impl AudioRecordingManager {
         }
     }
 
-    /* ---------- mode switching --------------------------------------------- */
-
-    pub fn update_mode(&self, new_mode: MicrophoneMode) -> Result<(), anyhow::Error> {
-        let cur_mode = self.mode.lock().unwrap().clone();
-
-        match (cur_mode, &new_mode) {
-            (MicrophoneMode::AlwaysOn, MicrophoneMode::OnDemand) => {
-                if matches!(*self.state.lock().unwrap(), RecordingState::Idle) {
-                    self.close_generation.fetch_add(1, Ordering::SeqCst);
-                    self.stop_microphone_stream();
-                }
-            }
-            (MicrophoneMode::OnDemand, MicrophoneMode::AlwaysOn) => {
-                self.close_generation.fetch_add(1, Ordering::SeqCst);
-                self.start_microphone_stream()?;
-            }
-            _ => {}
-        }
-
-        *self.mode.lock().unwrap() = new_mode;
-        Ok(())
-    }
-
     /* ---------- recording --------------------------------------------------- */
 
     /// The one place `state` is written. Derives `recording_active` (the
@@ -1206,50 +861,6 @@ impl AudioRecordingManager {
         }
     }
 
-    /// Replace the VAD implementation while idle. If the microphone stream is
-    /// currently warm (always-on or lazy-close mode), reopen it with the new
-    /// detector's chunk size before reporting success. A failed reopen restores
-    /// the previous detector so the persisted setting can remain unchanged.
-    pub fn update_vad_backend(&self, backend: VadBackend) -> Result<(), anyhow::Error> {
-        let state = self.state.lock().unwrap();
-        if !matches!(*state, RecordingState::Idle) {
-            return Err(anyhow::anyhow!(
-                "Cannot change the VAD backend while recording"
-            ));
-        }
-
-        let replacement = create_capture_vad(backend, &self.app_handle)?;
-        let was_open = *self.is_open.lock().unwrap();
-
-        // Invalidate any delayed close before swapping the detector.
-        self.close_generation.fetch_add(1, Ordering::SeqCst);
-        if was_open {
-            self.stop_microphone_stream();
-        }
-
-        let previous =
-            std::mem::replace(&mut *self.vad.lock().unwrap(), VadSlot::Idle(replacement));
-        if was_open {
-            if let Err(change_error) = self.start_microphone_stream() {
-                *self.vad.lock().unwrap() = previous;
-
-                if let Err(rollback_error) = self.start_microphone_stream() {
-                    error!(
-                        "Failed to restore microphone stream after VAD backend change failed: {rollback_error}"
-                    );
-                }
-                return Err(anyhow::anyhow!(
-                    "Failed to reopen microphone with {:?} VAD: {change_error}",
-                    backend
-                ));
-            }
-        }
-
-        info!("VAD backend changed to {:?}", backend);
-        drop(state);
-        Ok(())
-    }
-
     pub fn update_selected_device(&self) -> Result<(), anyhow::Error> {
         // Device settings changed; re-enumerate the device and restart capture.
         self.invalidate_device_cache();
@@ -1259,64 +870,6 @@ impl AudioRecordingManager {
             self.stop_microphone_stream();
             self.start_microphone_stream()?;
         }
-        Ok(())
-    }
-
-    pub fn update_selected_channel(
-        &self,
-        selected_channel: Option<u16>,
-    ) -> Result<(), anyhow::Error> {
-        // Serialize against recording start/stop. Restarting an active capture
-        // would discard its samples and leave the manager's recording state out
-        // of sync with the new recorder.
-        let state = self.state.lock().unwrap();
-        if !matches!(*state, RecordingState::Idle) {
-            return Err(anyhow::anyhow!(
-                "Cannot change the input channel while recording"
-            ));
-        }
-
-        let was_open = *self.is_open.lock().unwrap();
-        if was_open {
-            self.close_generation.fetch_add(1, Ordering::SeqCst);
-            self.stop_microphone_stream();
-        }
-        let previous_channel = std::mem::replace(
-            &mut *self.selected_channel.lock().unwrap(),
-            selected_channel,
-        );
-        if was_open {
-            if let Err(error) = self.start_microphone_stream() {
-                *self.selected_channel.lock().unwrap() = previous_channel;
-                return Err(error);
-            }
-        }
-        drop(state);
-        Ok(())
-    }
-
-    /// Takes effect on the next open, so a warm stream is reopened.
-    pub fn update_airpods_mode(&self, enabled: bool) -> Result<(), anyhow::Error> {
-        let state = self.state.lock().unwrap();
-        if !matches!(*state, RecordingState::Idle) {
-            return Err(anyhow::anyhow!(
-                "Cannot change AirPods mode while recording"
-            ));
-        }
-
-        let was_open = *self.is_open.lock().unwrap();
-        if was_open {
-            self.close_generation.fetch_add(1, Ordering::SeqCst);
-            self.stop_microphone_stream();
-        }
-        let previous = self.airpods_mode.swap(enabled, Ordering::AcqRel);
-        if was_open {
-            if let Err(error) = self.start_microphone_stream() {
-                self.airpods_mode.store(previous, Ordering::Release);
-                return Err(error);
-            }
-        }
-        drop(state);
         Ok(())
     }
 
@@ -1464,19 +1017,6 @@ mod tests {
     use super::*;
 
     // Read only, so running the tests never mutes anything.
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn coreaudio_mute_reads_the_same_switch_as_applescript() {
-        let Some(coreaudio) = macos_output_mute::get() else {
-            return; // no output device with a mute switch, e.g. on CI
-        };
-        let out = std::process::Command::new("osascript")
-            .args(["-e", "output muted of (get volume settings)"])
-            .output()
-            .unwrap();
-        let applescript = String::from_utf8_lossy(&out.stdout).trim() == "true";
-        assert_eq!(coreaudio, applescript);
-    }
 
     /// A recorder error, without touching a device: the request is rejected
     /// before one is opened.
@@ -1516,20 +1056,14 @@ mod tests {
 
     #[test]
     fn microphone_config_maps_the_selected_channel() {
-        let all = microphone_config(None, None, false, 480);
+        let all = microphone_config(None, None, 480);
         assert_eq!(all.channels, Channels::MixToMono);
         assert_eq!(all.sample_rate, Some(16_000));
         assert_eq!(all.frames_per_chunk, Some(480));
 
-        let second = microphone_config(Some("id".into()), Some(1), false, 256);
+        let second = microphone_config(Some("id".into()), Some(1), 256);
         assert_eq!(second.channels, Channels::Only(1));
         assert_eq!(second.device.as_deref(), Some("id"));
         assert_eq!(second.frames_per_chunk, Some(256));
-    }
-
-    #[test]
-    fn microphone_config_takes_the_headset_only_in_airpods_mode() {
-        assert!(!microphone_config(None, None, false, 480).take_headset);
-        assert!(microphone_config(None, None, true, 480).take_headset);
     }
 }

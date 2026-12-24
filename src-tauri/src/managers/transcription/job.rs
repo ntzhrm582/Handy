@@ -5,7 +5,7 @@ use anyhow::Result;
 use log::{info, warn};
 use std::time::Instant;
 
-use super::{finish_cloud_text, real_time_factor, Transcription, TranscriptionManager};
+use super::{finish_text, real_time_factor, TranscriptionManager};
 use crate::audio_toolkit::chunking::Chunker;
 use crate::cloud_stt::{self, CloudError};
 use crate::managers::audio::create_detector;
@@ -36,21 +36,16 @@ impl TranscriptionManager {
         &self,
         audio: Vec<f32>,
         control: &dyn ChunkControl,
-    ) -> Result<Option<Transcription>> {
+    ) -> Result<Option<String>> {
         let started = Instant::now();
         let total = audio.len();
         if total == 0 {
-            return Ok(Some(Transcription {
-                text: String::new(),
-                language: None,
-            }));
+            return Ok(Some(String::new()));
         }
 
         // Read once, so the whole recording goes to one provider.
         let settings = get_settings(&self.app_handle);
-        let backend = settings.vad_backend;
-        let app_handle = self.app_handle.clone();
-        let mut chunker = Chunker::new(Box::new(move || create_detector(backend, &app_handle)));
+        let mut chunker = Chunker::new(Box::new(create_detector));
         let mut pieces = audio.chunks(FEED_SAMPLES);
 
         let mut paragraphs: Vec<String> = Vec::new();
@@ -84,7 +79,7 @@ impl TranscriptionManager {
                         Err(e) => return Err(e.into()),
                     }
                 };
-                let paragraph = finish_cloud_text(text, &settings);
+                let paragraph = finish_text(text, &settings);
                 if !paragraph.trim().is_empty() {
                     paragraphs.push(paragraph);
                 }
@@ -105,9 +100,6 @@ impl TranscriptionManager {
             elapsed_secs,
             real_time_factor(audio_secs, elapsed_secs)
         );
-        Ok(Some(Transcription {
-            text: paragraphs.join("\n\n"),
-            language: None,
-        }))
+        Ok(Some(paragraphs.join("\n\n")))
     }
 }
