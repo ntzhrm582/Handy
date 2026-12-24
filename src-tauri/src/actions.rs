@@ -1,10 +1,11 @@
 use crate::audio_feedback::{play_feedback_sound, play_feedback_sound_blocking, SoundType};
 use crate::audio_toolkit::VadPolicy;
+use crate::live_dictation;
 use crate::managers::audio::{recording_notice_code, AudioRecordingManager};
 use crate::managers::history::HistoryManager;
 use crate::managers::transcription::TranscriptionManager;
 use crate::notices::{self, Notice, NoticeCode, NoticeSource};
-use crate::settings::{get_settings, OverlayStyle};
+use crate::settings::{get_settings, CloudProvider, OverlayStyle};
 use crate::shortcut;
 use crate::tray::{set_tray_state, TrayIconState};
 use crate::utils::{self, show_recording_overlay, show_transcribing_overlay};
@@ -136,6 +137,104 @@ where
     }
 }
 
+/// Ends a dictation whose text was typed along the way: gets text for audio
+/// that has none yet, and saves the recording.
+async fn finish_live(
+    app: &AppHandle,
+    heard: tokio::sync::oneshot::Receiver<live_dictation::Heard>,
+    samples: Vec<f32>,
+    input_silent: bool,
+    session: u64,
+    cancel_generation: u64,
+    stop_time: Instant,
+) {
+    let sample_count = samples.len();
+    // Nothing is sent when the user cancelled; that already reset the UI.
+    let Ok(live_dictation::Heard { mut typist, rest }) = heard.await else {
+        debug!("Live dictation ended without a result");
+        utils::hide_recording_overlay(app);
+        set_tray_state(app, TrayIconState::Idle);
+        return;
+    };
+
+    let cancelled = || {
+        app.state::<Arc<AudioRecordingManager>>()
+            .was_cancelled_since(cancel_generation)
+    };
+    let missing = if !rest.is_empty() {
+        rest
+    } else if typist.text().is_empty() && !input_silent {
+        // Not a word: make sure before saying there was nothing.
+        samples.clone()
+    } else {
+        Vec::new()
+    };
+    let mut failure = None;
+    if !missing.is_empty() {
+        warn!(
+            "Live text left out {:.1}s of audio; transcribing it now",
+            missing.len() as f64 / 16_000.0
+        );
+        match app.state::<Arc<TranscriptionManager>>().transcribe(missing) {
+            Ok(text) => typist.add(text),
+            Err(e) => {
+                error!("Transcribing the rest failed: {e}");
+                failure = Some(e.to_string());
+            }
+        }
+    }
+    let (text, paste_problem) = typist.finish();
+    if cancelled() {
+        utils::hide_recording_overlay(app);
+        set_tray_state(app, TrayIconState::Idle);
+        return;
+    }
+
+    let history = app.state::<Arc<HistoryManager>>();
+    let file_name = format!("handy-{}.wav", chrono::Utc::now().timestamp());
+    let path = history.recordings_dir().join(&file_name);
+    match crate::audio_toolkit::save_wav_file(&path, &samples) {
+        Ok(()) => {
+            if let Err(e) = history.save_entry(file_name, text.clone()) {
+                error!("Failed to save history entry: {e}");
+            }
+        }
+        Err(e) => error!("Failed to save WAV file: {e}"),
+    }
+
+    if text.is_empty() && failure.is_none() {
+        finish_without_text(app, input_silent, sample_count, stop_time);
+        return;
+    }
+    let notice = match (failure, paste_problem) {
+        (Some(detail), _) => Some(
+            Notice::new(NoticeCode::TranscriptionFailed, NoticeSource::Dictation)
+                .with_detail(detail),
+        ),
+        (None, Some(code)) => Some(Notice::new(code, NoticeSource::Dictation)),
+        (None, None) => None,
+    };
+    let owns_ui = RECORDING_SESSION.load(Ordering::SeqCst) == session;
+    let outcome = if notice.is_some() {
+        TranscriptionOutcome::Failed
+    } else {
+        TranscriptionOutcome::Typed
+    };
+    match notice {
+        Some(notice) if owns_ui => notices::raise(app, notice),
+        Some(notice) => notices::raise_without_overlay(app, notice),
+        None if owns_ui => {
+            notices::clear(app, NoticeSource::Dictation);
+            utils::hide_recording_overlay(app);
+        }
+        None => {}
+    }
+    if owns_ui {
+        set_tray_state(app, TrayIconState::Idle);
+    }
+    emit_transcription_complete(app, outcome, sample_count, stop_time);
+}
+
 impl ShortcutAction for TranscribeAction {
     fn start(&self, app: &AppHandle, binding_id: &str, _shortcut_str: &str) {
         let start_time = Instant::now();
@@ -173,17 +272,14 @@ impl ShortcutAction for TranscribeAction {
         let settings = get_settings(app);
         let is_always_on = settings.always_on_microphone;
 
-        // The whole recording is sent once it ends, so there is no live text.
-        let vad_policy = if settings.vad_enabled {
-            VadPolicy::Offline
-        } else {
-            VadPolicy::Disabled
-        };
+        // Nothing is cut from the recording: quiet speech would go with it.
+        let vad_policy = VadPolicy::Disabled;
+        let live = settings.cloud_provider == CloudProvider::Gemini;
         let plan_elapsed = plan_started.elapsed();
 
         let overlay_started = Instant::now();
         match settings.overlay_style {
-            OverlayStyle::Minimal => show_recording_overlay(app),
+            OverlayStyle::Minimal => show_recording_overlay(app, live),
             OverlayStyle::None => {} // show_overlay_state no-ops on None anyway
         }
         // Everything above runs before capture can begin, so each span here is
@@ -199,6 +295,9 @@ impl ShortcutAction for TranscribeAction {
 
         let mut recording_error: Option<anyhow::Error> = None;
         let recording_start_time = Instant::now();
+        if live {
+            live_dictation::start(app, settings);
+        }
         match rm.try_start_recording(&binding_id, vad_policy) {
             Ok(readiness) => {
                 debug!(
@@ -251,6 +350,7 @@ impl ShortcutAction for TranscribeAction {
             }
             Err(e) => {
                 debug!("Failed to start recording: {}", e);
+                live_dictation::abandon(app);
                 recording_error = Some(e);
             }
         }
@@ -295,7 +395,8 @@ impl ShortcutAction for TranscribeAction {
         let hm = Arc::clone(&app.state::<Arc<HistoryManager>>());
 
         set_tray_state(app, TrayIconState::Transcribing);
-        show_transcribing_overlay(app);
+        let heard = live_dictation::take();
+        show_transcribing_overlay(app, heard.is_some());
 
         // Unmute before playing audio feedback so the stop sound is audible
         rm.remove_mute();
@@ -334,6 +435,18 @@ impl ShortcutAction for TranscribeAction {
                 if samples.is_empty() {
                     debug!("Recording produced no audio samples; skipping persistence");
                     finish_without_text(&ah, input_silent, 0, stop_time);
+                } else if let Some(heard) = heard {
+                    let session = RECORDING_SESSION.load(Ordering::SeqCst);
+                    finish_live(
+                        &ah,
+                        heard,
+                        samples,
+                        input_silent,
+                        session,
+                        cancel_generation,
+                        stop_time,
+                    )
+                    .await;
                 } else {
                     // Save WAV concurrently with transcription
                     let sample_count = samples.len();

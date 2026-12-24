@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{Emitter, Manager};
+use tokio::sync::mpsc::UnboundedSender;
 
 const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 const EARSHOT_VAD_THRESHOLD: f32 = 0.5;
@@ -279,6 +280,8 @@ impl RecordingReadiness {
     }
 }
 
+type LiveAudio = Arc<Mutex<Option<UnboundedSender<Vec<f32>>>>>;
+
 #[derive(Clone)]
 pub struct AudioRecordingManager {
     /// Never assign through this directly — route every write through
@@ -294,8 +297,10 @@ pub struct AudioRecordingManager {
     /// after a channel change reopens successfully.
     selected_channel: Arc<Mutex<Option<u16>>>,
     on_levels: LevelCallback,
-    /// VAD-passed frames as they arrive. Unused: recordings go out whole.
+    /// Frames as they arrive.
     on_audio: AudioFrameCallback,
+    /// Where the recording's audio also goes as it arrives, for live text.
+    live_audio: LiveAudio,
     is_open: Arc<Mutex<bool>>,
     is_recording: Arc<Mutex<bool>>,
     mute_state: Arc<Mutex<MuteState>>,
@@ -337,7 +342,15 @@ impl AudioRecordingManager {
             let app_handle = app.clone();
             Arc::new(move |levels| utils::emit_levels(&app_handle, &levels))
         };
-        let on_audio: AudioFrameCallback = Arc::new(|_frame| {});
+        let live_audio = LiveAudio::default();
+        let on_audio: AudioFrameCallback = {
+            let live_audio = Arc::clone(&live_audio);
+            Arc::new(move |frame| {
+                if let Some(sender) = live_audio.lock().unwrap().as_ref() {
+                    let _ = sender.send(frame.to_vec());
+                }
+            })
+        };
 
         let manager = Self {
             state: Arc::new(Mutex::new(RecordingState::Idle)),
@@ -349,6 +362,7 @@ impl AudioRecordingManager {
             selected_channel: Arc::new(Mutex::new(settings.selected_channel)),
             on_levels,
             on_audio,
+            live_audio,
             is_open: Arc::new(Mutex::new(false)),
             is_recording: Arc::new(Mutex::new(false)),
             mute_state: Arc::new(Mutex::new(MuteState::default())),
@@ -883,6 +897,12 @@ impl AudioRecordingManager {
         self.capture_generation.load(Ordering::Acquire) == generation
     }
 
+    /// Sends the next recording's audio to `sender` too. Dropped, and with it
+    /// closed, when the recording ends.
+    pub fn set_live_audio(&self, sender: Option<UnboundedSender<Vec<f32>>>) {
+        *self.live_audio.lock().unwrap() = sender;
+    }
+
     pub fn cancel_generation(&self) -> u64 {
         self.cancel_generation.load(Ordering::Acquire)
     }
@@ -938,6 +958,7 @@ impl AudioRecordingManager {
                     }
                 };
 
+                self.set_live_audio(None);
                 *self.is_recording.lock().unwrap() = false;
                 self.set_state(&mut self.state.lock().unwrap(), RecordingState::Idle);
 
@@ -982,6 +1003,7 @@ impl AudioRecordingManager {
     pub fn cancel_recording(&self) {
         self.invalidate_recording_readiness();
         self.cancel_generation.fetch_add(1, Ordering::AcqRel);
+        self.set_live_audio(None);
         let mut state = self.state.lock().unwrap();
 
         match *state {

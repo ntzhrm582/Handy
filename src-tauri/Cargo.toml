@@ -1,6 +1,6 @@
 [package]
 name = "handy"
-version = "1.0.0"
+version = "1.1.0"
 description = "Handy Cloud"
 authors = ["cjpais", "ntzhrm582"]
 edition = "2021"
@@ -23,6 +23,7 @@ earshot = "1.2.2"
 enigo = "0.6.1"
 env_filter = "0.1.0"
 ferrous-opencc = "0.2.3"
+futures-util = { version = "0.3", features = ["sink"] }
 handy-keys = "0.3.5"
 handy-recorder = "0.1.2"
 hound = "3.5.1"
@@ -48,7 +49,8 @@ tauri-plugin-opener = "2.5.2"
 tauri-plugin-single-instance = "2.3.2"
 tauri-plugin-store = "2.4.1"
 tauri-specta = { version = "=2.0.0-rc.21", features = ["derive"] }
-tokio = { version = "1.43.0", features = ["process", "time", "io-util", "rt"] }
+tokio = { version = "1.43.0", features = ["process", "time", "io-util", "rt", "net", "sync", "macros"] }
+tokio-tungstenite = { version = "0.26", features = ["native-tls"] }
 webview2-com = "0.38"
 whatlang = "0.16"
 windows = { version = "0.61.3", features = [

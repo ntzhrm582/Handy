@@ -26,8 +26,9 @@ body {
   align-items: center;
   gap: 14px;
   box-sizing: border-box;
-  height: 40px;
-  padding: 0 14px 0 20px;
+  min-height: 40px;
+  max-width: 100%;
+  padding: 8px 14px 8px 20px;
   border-radius: 20px;
   color: light-dark(#1c2320, #e8ece9);
   background: light-dark(#ffffff, #242826);
@@ -52,7 +53,17 @@ button {
   color: inherit;
   white-space: nowrap;
 }
+p {
+  margin: 0;
+  min-width: 0;
+  max-height: 44px;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  line-height: 22px;
+  font-size: 14px;
+}
 .wave {
+  flex: none;
   display: flex;
   align-items: center;
   gap: 4px;

@@ -34,6 +34,10 @@ jobs:
         working-directory: src-tauri
         run: cargo test
 
+      - name: 连接谷歌服务器
+        working-directory: src-tauri
+        run: cargo test -- --ignored --nocapture
+
       - name: 打包
         run: bun run tauri build
 
@@ -49,6 +53,7 @@ jobs:
           Stop-Process $app
 
       - name: 发布
+        if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
