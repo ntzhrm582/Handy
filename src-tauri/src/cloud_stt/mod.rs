@@ -1,8 +1,9 @@
-//! Cloud speech-to-text. One finished recording goes out, its text comes back.
-//!
-//! To add a provider: add a `CloudProvider` variant in `settings.rs`, a
-//! request function here, and an option in `CloudTranscription.tsx`.
+//! Cloud speech-to-text. `live` gives text while the user talks (Google);
+//! `transcribe` takes a finished recording: ElevenLabs, retries, and whatever
+//! `live` could not get through.
 
+pub mod live;
+pub mod turns;
 mod wire;
 
 use crate::settings::{AppSettings, CloudProvider};

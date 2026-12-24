@@ -121,13 +121,13 @@ pub enum PasteMethod {
 #[serde(rename_all = "snake_case")]
 pub enum ShortcutActivation {
     /// Press to start, press again to stop.
+    #[default]
     Toggle,
     /// Hold to record, release to stop.
     PushToTalk,
     /// Hold to record and release to stop, or tap to keep recording until the
     /// next press. Which one it was is decided by how long the key was held
     /// (`hold_threshold_ms`).
-    #[default]
     HoldOrToggle,
 }
 
@@ -314,9 +314,8 @@ pub struct AppSettings {
     /// default bindings for any missing keys before the settings are used.
     #[serde(default)]
     pub bindings: HashMap<String, ShortcutBinding>,
-    /// Replaces the pre-0.10 `push_to_talk` bool; stores missing this key are
-    /// migrated from it in `apply_settings_migrations`.
-    #[serde(default)]
+    /// Always the default; there is no option for it.
+    #[serde(skip)]
     pub shortcut_activation: ShortcutActivation,
     /// Hold-or-toggle only: a press held at least this long is push-to-talk,
     /// anything shorter is a tap that locks recording on.
@@ -394,8 +393,6 @@ pub struct AppSettings {
     pub chinese_script: ChineseScript,
     #[serde(default)]
     pub extra_recording_buffer_ms: u64,
-    #[serde(default = "default_vad_enabled")]
-    pub vad_enabled: bool,
     /// Which recording overlay to show: None / Minimal / Live. Streaming mode is
     /// not gated on this — that follows model capability. Migrated from the old
     /// `overlay_position` (position `none` → style `None`).
@@ -427,10 +424,6 @@ fn default_overlay_position() -> OverlayPosition {
 
 fn default_overlay_style() -> OverlayStyle {
     OverlayStyle::Minimal
-}
-
-fn default_vad_enabled() -> bool {
-    true
 }
 
 fn default_chinese_script() -> ChineseScript {
@@ -552,7 +545,6 @@ pub fn get_default_settings() -> AppSettings {
         external_script_path: None,
         chinese_script: default_chinese_script(),
         extra_recording_buffer_ms: 0,
-        vad_enabled: default_vad_enabled(),
         overlay_style: default_overlay_style(),
     }
 }

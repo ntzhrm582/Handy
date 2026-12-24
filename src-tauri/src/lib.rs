@@ -7,6 +7,7 @@ mod clipboard;
 mod cloud_stt;
 mod commands;
 mod input;
+mod live_dictation;
 mod managers;
 mod notices;
 mod overlay;

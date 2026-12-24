@@ -1,15 +1,15 @@
 # Handy Cloud
 
-Windows 语音输入。按住快捷键说话，松开后文字自动出现在光标处，中英文可以混着说。
+Windows 语音输入。边说边出字，每说完一句自动打进光标所在的输入框，中英文可以混着说。
 
 **[下载安装包](../../releases/latest)**
 
 ## 使用
 
 1. 安装后打开，填入 [谷歌 API Key](https://aistudio.google.com/apikey)。
-2. 在任何输入框里按住 `Ctrl + 空格` 说话，松开出字。轻按一下可以一直录，再按一下结束。
+2. 光标放进任意输入框，按一下 `Ctrl + 空格` 开始说话，再按一下结束。正在说的话显示在屏幕下方，按 `Esc` 取消。
 
-识别用谷歌 Gemini Transcribe 1，也可以切换到 ElevenLabs Scribe v3。
+识别用谷歌 Gemini Transcribe Live 1。也可以换成 ElevenLabs Scribe v3，但要说完才出字。
 
 ## 隐私
 

@@ -101,7 +101,7 @@ export function Shortcut(props: {
         {capturing
           ? "按 Esc 取消"
           : ready
-            ? "按住说话，松开出字。轻按一下可以一直录，再按一下结束。"
+            ? "按一下开始说话，边说边出字，再按一下结束。"
             : "先在下面填好 API Key，就能开始说话了。"}
       </p>
     </header>

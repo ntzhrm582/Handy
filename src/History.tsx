@@ -71,18 +71,18 @@ export function History(props: {
                 : entry.transcription_text || "没有识别出文字"}
             </p>
             <div>
-              {entry.transcription_text ? (
+              {entry.transcription_text && (
                 <button onClick={() => copy(entry)}>
                   {copied === entry.id ? "已复制" : "复制"}
                 </button>
-              ) : (
-                <button
-                  disabled={busy.includes(entry.id)}
-                  onClick={() => run(api.retryEntry(entry.id))}
-                >
-                  重试
-                </button>
               )}
+              <button
+                disabled={busy.includes(entry.id)}
+                onClick={() => run(api.retryEntry(entry.id))}
+                title="用保存的录音重新识别"
+              >
+                重试
+              </button>
               <button onClick={() => run(api.deleteEntry(entry.id)).then(load)}>
                 删除
               </button>

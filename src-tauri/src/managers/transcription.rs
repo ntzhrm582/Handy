@@ -69,7 +69,7 @@ impl TranscriptionManager {
 
 /// Cleans up the provider's text. Custom words already went with the request,
 /// so there is no fuzzy correction here.
-fn finish_text(raw: String, settings: &AppSettings) -> String {
+pub(crate) fn finish_text(raw: String, settings: &AppSettings) -> String {
     fail_open_text_transform(raw, |raw| {
         let output_language =
             match detect_output_language(&raw, &["zh".to_string(), "en".to_string()]) {

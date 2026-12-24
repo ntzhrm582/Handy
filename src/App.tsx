@@ -9,11 +9,11 @@ import { NOTICES } from "./text";
 
 const PROVIDERS: Record<Provider, { name: string; keyUrl: string }> = {
   gemini: {
-    name: "谷歌 Gemini Transcribe 1",
+    name: "谷歌 Gemini Transcribe（边说边出字）",
     keyUrl: "https://aistudio.google.com/apikey",
   },
   elevenlabs: {
-    name: "ElevenLabs Scribe v3",
+    name: "ElevenLabs Scribe v3（说完再出字）",
     keyUrl: "https://elevenlabs.io/app/settings/api-keys",
   },
 };

@@ -16,6 +16,9 @@ use tauri::WebviewWindowBuilder;
 // applies as a zoom.
 const OVERLAY_WIDTH: f64 = 266.0;
 const OVERLAY_HEIGHT: f64 = 50.0;
+/// Room for two lines of live text.
+const LIVE_WIDTH: f64 = 600.0;
+const LIVE_HEIGHT: f64 = 84.0;
 
 const NOTICE_STATE: &str = "notice";
 
@@ -312,7 +315,10 @@ fn show_overlay_state(app_handle: &AppHandle, state: &str) {
 }
 
 fn show_overlay_state_on_main(app_handle: &AppHandle, state: &str) {
-    let (width, height) = (OVERLAY_WIDTH, OVERLAY_HEIGHT);
+    let (width, height) = match state {
+        "live" | "finishing" => (LIVE_WIDTH, LIVE_HEIGHT),
+        _ => (OVERLAY_WIDTH, OVERLAY_HEIGHT),
+    };
     if let Some(overlay_window) = app_handle.get_webview_window("recording_overlay") {
         // Invalidate any delayed hide still in flight from a previous session
         // (see `hide_recording_overlay`).
@@ -380,14 +386,14 @@ pub fn emit_recording_ready(app_handle: &AppHandle) {
     });
 }
 
-/// Shows the recording overlay window with fade-in animation
-pub fn show_recording_overlay(app_handle: &AppHandle) {
-    show_overlay_state(app_handle, "recording");
+/// Shows the recording overlay, wide enough for text if `live`.
+pub fn show_recording_overlay(app_handle: &AppHandle, live: bool) {
+    show_overlay_state(app_handle, if live { "live" } else { "recording" });
 }
 
-/// Shows the transcribing overlay window
-pub fn show_transcribing_overlay(app_handle: &AppHandle) {
-    show_overlay_state(app_handle, "transcribing");
+/// Shows that the last text is on its way.
+pub fn show_transcribing_overlay(app_handle: &AppHandle, live: bool) {
+    show_overlay_state(app_handle, if live { "finishing" } else { "transcribing" });
 }
 
 /// Shows `notice` in place of the session's overlay and fades it after

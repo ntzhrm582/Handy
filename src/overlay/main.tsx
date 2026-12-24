@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import ReactDOM from "react-dom/client";
 import { listen } from "@tauri-apps/api/event";
 import { api, type Notice } from "../api";
@@ -7,13 +7,26 @@ import "./overlay.css";
 
 const BARS = 9;
 
-/** The small pill at the bottom of the screen while recording. */
+interface LiveText {
+  text: string;
+  offline: boolean;
+}
+
+/** The pill at the bottom of the screen while recording. */
 function Overlay() {
   const [visible, setVisible] = useState(false);
   const [state, setState] = useState("recording");
   const [ready, setReady] = useState(false);
   const [levels, setLevels] = useState<number[]>(Array(BARS).fill(0));
   const [notice, setNotice] = useState<Notice | null>(null);
+  const [live, setLive] = useState<LiveText>({ text: "", offline: false });
+  const words = useRef<HTMLParagraphElement>(null);
+
+  // Two lines at most: keep the newest words in view.
+  useEffect(() => {
+    const box = words.current;
+    if (box) box.scrollTop = box.scrollHeight;
+  }, [live]);
 
   useEffect(() => {
     const listeners = [
@@ -21,11 +34,13 @@ function Overlay() {
       listen<string>("show-overlay", ({ payload }) => {
         setState(payload);
         setVisible(true);
-        if (payload === "recording") {
+        if (payload === "recording" || payload === "live") {
+          setLive({ text: "", offline: false });
           setReady(false);
           setLevels(Array(BARS).fill(0));
         }
       }),
+      listen<LiveText>("live-text", ({ payload }) => setLive(payload)),
       listen("hide-overlay", () => setVisible(false)),
       listen("recording-ready", () => setReady(true)),
       listen<number[]>("mic-level", ({ payload }) =>
@@ -37,6 +52,11 @@ function Overlay() {
     return () => listeners.forEach((l) => l.then((off) => off()));
   }, []);
 
+  const recording = state === "recording" || state === "live";
+  const message = live.offline
+    ? "没连上实时识别，说完后一起出字"
+    : live.text || (recording ? "" : "正在识别");
+
   return (
     <div className={visible ? "pill visible" : "pill"}>
       {state === "notice" && notice ? (
@@ -45,7 +65,7 @@ function Overlay() {
         </button>
       ) : (
         <>
-          {state === "recording" ? (
+          {recording && (
             <div className={ready ? "wave ready" : "wave"}>
               {levels.map((v, i) => (
                 <i
@@ -54,8 +74,14 @@ function Overlay() {
                 />
               ))}
             </div>
-          ) : (
-            <span className="working">正在识别</span>
+          )}
+          {message && (
+            <p
+              ref={words}
+              className={recording || live.text ? undefined : "working"}
+            >
+              {message}
+            </p>
           )}
           <button aria-label="取消" onClick={() => api.cancel()}>
             ×
