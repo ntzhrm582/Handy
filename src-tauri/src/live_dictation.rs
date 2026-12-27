@@ -3,15 +3,17 @@
 //! `cloud_stt::live` hears the text; each settled piece is typed right away,
 //! and the overlay shows what may still change.
 
-use crate::cloud_stt::live::{self, Output};
-use crate::cloud_stt::turns::gap;
-use crate::managers::audio::AudioRecordingManager;
-use crate::managers::transcription::finish_text;
+use crate::cloud_stt::live::{self, Detector, Output, FRAME, IDLE_LIMIT};
+use crate::cloud_stt::segments::gap;
+use crate::managers::audio::{create_detector, AudioRecordingManager};
+use crate::managers::transcription::{finish_text, TranscriptionManager};
 use crate::notices::NoticeCode;
 use crate::settings::AppSettings;
 use crate::utils::{self, PasteOutcome};
-use log::{debug, error};
+use crate::TranscriptionCoordinator;
+use log::{debug, error, info};
 use serde::Serialize;
+use std::future::Future;
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -52,12 +54,51 @@ pub fn start(app: &AppHandle, settings: AppSettings) {
             }
         };
         tokio::select! {
-            rest = live::transcribe(&key, &words, audio_rx, &mut typist) => {
+            rest = live::transcribe(&key, &words, audio_rx, detector(), &mut typist) => {
                 let _ = done_tx.send(Heard { typist, rest });
             }
             () = cancelled => debug!("Live dictation cancelled"),
         }
     });
+}
+
+/// Ends a recording without live text when nobody speaks any more.
+pub fn watch_silence(app: &AppHandle) {
+    let (audio_tx, mut audio_rx) = tokio::sync::mpsc::unbounded_channel::<Vec<f32>>();
+    app.state::<Arc<AudioRecordingManager>>()
+        .set_live_audio(Some(audio_tx));
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let mut detector = detector();
+        let mut partial = Vec::new();
+        // Voice this long in a row is speech, not a click.
+        let (mut voice, mut idle) = (0, 0);
+        while let Some(samples) = audio_rx.recv().await {
+            partial.extend(samples);
+            let whole = partial.len() / FRAME * FRAME;
+            for frame in partial.drain(..whole).collect::<Vec<f32>>().chunks(FRAME) {
+                voice = if detector(frame) { voice + 1 } else { 0 };
+                idle = if voice >= 5 { 0 } else { idle + FRAME };
+            }
+            if idle >= IDLE_LIMIT.as_secs() as usize * 16_000 {
+                return stop_idle(&app);
+            }
+        }
+    });
+}
+
+/// Tells speech from other sound.
+fn detector() -> Detector {
+    match create_detector() {
+        Ok(mut detector) => Box::new(move |frame| detector.is_voice(frame).unwrap_or(false)),
+        Err(e) => {
+            error!("No voice detector; going by volume: {e}");
+            Box::new(|frame| {
+                let power = frame.iter().map(|s| s * s).sum::<f32>() / frame.len() as f32;
+                power.sqrt() > 0.01
+            })
+        }
+    }
 }
 
 /// Forgets the dictation, because its recording never started.
@@ -71,6 +112,13 @@ pub fn abandon(app: &AppHandle) {
 /// live text.
 pub fn take() -> Option<oneshot::Receiver<Heard>> {
     CURRENT.lock().unwrap().take()
+}
+
+fn stop_idle(app: &AppHandle) {
+    info!("Nobody has spoken for a while; ending the recording");
+    if let Some(coordinator) = app.try_state::<TranscriptionCoordinator>() {
+        coordinator.notify_idle();
+    }
 }
 
 #[derive(Clone, Serialize)]
@@ -163,5 +211,20 @@ impl Output for Typist {
 
     fn offline(&mut self) {
         self.show(String::new(), true);
+    }
+
+    fn idle(&mut self) {
+        stop_idle(&self.app);
+    }
+
+    fn transcribe(&self, audio: Vec<f32>) -> impl Future<Output = Option<String>> + Send {
+        let manager = Arc::clone(&self.app.state::<Arc<TranscriptionManager>>());
+        async move {
+            tauri::async_runtime::spawn_blocking(move || manager.transcribe(audio))
+                .await
+                .ok()?
+                .inspect_err(|e| error!("Checking a segment failed: {e}"))
+                .ok()
+        }
     }
 }

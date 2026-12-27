@@ -21,6 +21,22 @@ body {
   justify-content: center;
   align-items: flex-end;
 }
+/* At the text cursor: hugs it, and lets clicks through, so no button. */
+.left #root {
+  justify-content: flex-start;
+}
+.right #root {
+  justify-content: flex-end;
+}
+.below #root {
+  align-items: flex-start;
+}
+.caret .pill {
+  padding-right: 20px;
+}
+.caret .pill > button {
+  display: none;
+}
 .pill {
   display: flex;
   align-items: center;

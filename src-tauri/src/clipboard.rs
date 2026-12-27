@@ -157,12 +157,25 @@ fn paste_via_external_script(text: &str, script_path: &str) -> Result<(), String
     Ok(())
 }
 
-/// Types text directly by simulating individual key presses.
-fn paste_direct(text: &str, app_handle: &AppHandle) -> Result<(), String> {
-    let text = text.to_string();
-    with_enigo(app_handle, move |enigo| {
-        input::paste_text_direct(enigo, &text)
-    })
+/// Types the text, or pastes what can't be typed.
+fn paste_direct(text: &str, app_handle: &AppHandle, settings: &AppSettings) -> Result<(), String> {
+    let rest = if crate::typing::is_possible(text) {
+        match crate::typing::type_text(text) {
+            Ok(()) => return Ok(()),
+            Err(rest) => rest,
+        }
+    } else {
+        text.to_string()
+    };
+    info!("Pasting text that can't be typed here");
+    crate::typing::wait_for_modifiers();
+    paste_via_clipboard(
+        &rest,
+        app_handle,
+        &PasteMethod::CtrlV,
+        settings.paste_delay_ms,
+        settings.paste_delay_after_ms,
+    )
 }
 
 pub(crate) fn send_return_key(enigo: &mut Enigo, key_type: AutoSubmitKey) -> Result<(), String> {
@@ -279,7 +292,7 @@ fn paste_as_configured(
             info!("PasteMethod::None selected - skipping paste action");
         }
         PasteMethod::Direct => {
-            paste_direct(&text, &app_handle)?;
+            paste_direct(&text, &app_handle, &settings)?;
         }
         PasteMethod::CtrlV | PasteMethod::CtrlShiftV | PasteMethod::ShiftInsert => {
             // Debug-gated receipt-sequenced paste (#502): restore the clipboard

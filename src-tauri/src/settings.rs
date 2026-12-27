@@ -191,11 +191,7 @@ impl Default for KeyboardImplementation {
 
 impl Default for PasteMethod {
     fn default() -> Self {
-        // Default to CtrlV for macOS and Windows. On Linux, Shift+Insert pastes in
-        // terminals and GUI apps alike (Handy also puts the text on the primary
-        // selection, which terminals read), and unlike Direct typing it doesn't
-        // depend on the keyboard layout.
-        return PasteMethod::CtrlV;
+        PasteMethod::Direct
     }
 }
 
@@ -354,8 +350,11 @@ pub struct AppSettings {
     pub history_limit: usize,
     #[serde(default = "default_recording_retention_period")]
     pub recording_retention_period: RecordingRetentionPeriod,
-    #[serde(default)]
+    /// Always the default; there is no option for it.
+    #[serde(skip)]
     pub paste_method: PasteMethod,
+    #[serde(default = "default_true")]
+    pub launch_at_login: bool,
     #[serde(default)]
     pub clipboard_handling: ClipboardHandling,
     #[serde(default = "default_auto_submit")]
@@ -402,6 +401,10 @@ pub struct AppSettings {
 
 fn default_cloud_api_keys() -> SecretMap {
     SecretMap(HashMap::new())
+}
+
+fn default_true() -> bool {
+    true
 }
 
 fn default_hold_threshold_ms() -> u64 {
@@ -529,6 +532,7 @@ pub fn get_default_settings() -> AppSettings {
         history_limit: default_history_limit(),
         recording_retention_period: default_recording_retention_period(),
         paste_method: PasteMethod::default(),
+        launch_at_login: true,
         clipboard_handling: ClipboardHandling::default(),
         auto_submit: default_auto_submit(),
         auto_submit_key: AutoSubmitKey::default(),
@@ -679,6 +683,7 @@ mod tests {
         let settings: AppSettings = serde_json::from_value(json!({})).unwrap();
         assert_eq!(settings.cloud_provider, CloudProvider::Gemini);
         assert_eq!(settings.overlay_style, OverlayStyle::Minimal);
+        assert!(settings.launch_at_login);
     }
 
     #[test]

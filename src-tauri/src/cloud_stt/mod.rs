@@ -3,7 +3,7 @@
 //! `live` could not get through.
 
 pub mod live;
-pub mod turns;
+pub mod segments;
 mod wire;
 
 use crate::settings::{AppSettings, CloudProvider};

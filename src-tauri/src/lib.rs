@@ -1,6 +1,8 @@
 mod actions;
 mod audio_feedback;
 pub mod audio_toolkit;
+mod autostart;
+mod caret;
 mod chinese_script;
 pub mod cli;
 mod clipboard;
@@ -21,6 +23,7 @@ mod transcription_coordinator;
 mod transcription_hook;
 mod tray;
 mod tray_i18n;
+mod typing;
 mod utils;
 
 pub use cli::CliArgs;
@@ -228,6 +231,7 @@ pub fn run(cli_args: CliArgs) {
             shortcut::change_cloud_provider_setting,
             shortcut::change_cloud_api_key_setting,
             shortcut::update_custom_words,
+            shortcut::change_launch_at_login_setting,
             commands::cancel_operation,
             commands::get_app_settings,
             commands::initialize_enigo,
@@ -387,10 +391,17 @@ pub fn run(cli_args: CliArgs) {
                 settings.overlay_style != settings::OverlayStyle::None,
             );
 
+            autostart::apply(settings.launch_at_login);
+
             // Permission onboarding always opens the window.
             let should_force_show = should_force_show_permissions_window(&app_handle);
             if should_force_show || !tray::starts_hidden(&settings, &cli_args) {
                 show_main_window(&app_handle);
+            }
+
+            #[cfg(debug_assertions)]
+            if cli_args.check_overlay {
+                overlay::screen_check::run(&app_handle);
             }
 
             // Handy wasn't running, so no single-instance callback handles this flag; do it here (#2554).

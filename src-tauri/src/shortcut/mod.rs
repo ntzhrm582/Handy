@@ -371,6 +371,15 @@ pub fn change_cloud_provider_setting(
 
 #[tauri::command]
 #[specta::specta]
+pub fn change_launch_at_login_setting(app: AppHandle, enabled: bool) {
+    let mut settings = settings::get_settings(&app);
+    settings.launch_at_login = enabled;
+    settings::write_settings(&app, settings);
+    crate::autostart::apply(enabled);
+}
+
+#[tauri::command]
+#[specta::specta]
 pub fn change_cloud_api_key_setting(
     app: AppHandle,
     provider: settings::CloudProvider,

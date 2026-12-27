@@ -1,14 +1,15 @@
 //! Speech to text while the user is still talking, over Google's Live API.
 //!
-//! Audio that has no final text yet is kept, so a dropped connection sends it
-//! again, and audio that never got through is handed back to be transcribed
-//! in one piece.
+//! `segments` decides what to send and whether what came back is complete;
+//! this keeps the connection. When one drops, everything without settled text
+//! goes out again on the next. Audio that never got through is handed back.
 
-use super::turns::Turns;
+use super::segments::{fuller, Due, Message as Outgoing, Segments};
 use super::{wire, MAX_GEMINI_TERMS, SAMPLE_RATE};
 use futures_util::{SinkExt, StreamExt};
 use log::{debug, info, warn};
 use serde_json::{json, Value};
+use std::future::Future;
 use std::time::{Duration, Instant};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -19,29 +20,20 @@ use tokio_tungstenite::{connect_async, MaybeTlsStream, WebSocketStream};
 const URL: &str = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
 const MODEL: &str = "models/gemini-transcribe-live-1";
 
-/// 100 ms, as Google recommends.
-const CHUNK: usize = SAMPLE_RATE / 10;
-/// Without silence after them, the last words tend to go missing.
-const END_SILENCE: usize = SAMPLE_RATE / 2;
-/// Speech this recent may belong to the next stretch when a final arrives.
-const FINAL_LAG: usize = SAMPLE_RATE * 3 / 10;
-
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
 const SEND_TIMEOUT: Duration = Duration::from_secs(8);
 const TICK: Duration = Duration::from_millis(50);
-/// Google ends a connection at 10 minutes. Move to a new one at the first
-/// pause after `ROTATE_SOON`, or in the middle of speech at `ROTATE_NOW`.
+/// Google ends a connection at 10 minutes. Move to a new one between two
+/// segments after `ROTATE_SOON`; at `ROTATE_NOW`, end the segment for it.
 const ROTATE_SOON: Duration = Duration::from_secs(8 * 60);
-const ROTATE_NOW: Duration = Duration::from_secs(9 * 60 + 30);
-/// The longest wait for the last text once the user has stopped.
-const FINISH_MAX: Duration = Duration::from_secs(4);
+const ROTATE_NOW: Duration = Duration::from_secs(9 * 60 + 15);
 /// Failed connections in a row before giving up on live text.
 const MAX_FAILURES: u32 = 3;
-/// Audible audio without a word back that counts as a stuck connection.
-const STUCK_AFTER: usize = SAMPLE_RATE * 10;
+/// Speech without a word back that counts as a stuck connection.
+const STUCK_AFTER: Duration = Duration::from_secs(8);
 const MAX_STUCK: u32 = 2;
-/// Above a quiet room (about -40 dB).
-const AUDIBLE: f32 = 0.01;
+/// Nobody spoke for this long: the user forgot to stop.
+pub const IDLE_LIMIT: Duration = Duration::from_secs(60);
 
 /// What the caller does with the text.
 pub trait Output {
@@ -51,7 +43,15 @@ pub trait Output {
     fn pending(&mut self, text: String);
     /// Live text stopped working; the rest comes after the recording ends.
     fn offline(&mut self);
+    /// Nobody has spoken for `IDLE_LIMIT`.
+    fn idle(&mut self);
+    /// Transcribes one stretch of audio by another way, to check on it.
+    fn transcribe(&self, audio: Vec<f32>) -> impl Future<Output = Option<String>> + Send;
 }
+
+/// Tells speech in one frame of `FRAME` samples from everything else.
+pub type Detector = Box<dyn FnMut(&[f32]) -> bool + Send>;
+pub const FRAME: usize = 256;
 
 /// Transcribes `audio` until its sender is dropped. Returns the audio no text
 /// came back for; empty if all went well.
@@ -59,11 +59,14 @@ pub async fn transcribe(
     key: &str,
     words: &[String],
     audio: UnboundedReceiver<Vec<f32>>,
-    out: &mut impl Output,
+    detector: Detector,
+    out: &mut (impl Output + Send),
 ) -> Vec<f32> {
     // Google takes the key only this way. The address must never be logged.
     let url = format!("{URL}?key={}", key.trim());
-    Live::new(url, setup(words), audio, out).run().await
+    Live::new(url, setup(words), audio, detector, out)
+        .run()
+        .await
 }
 
 fn setup(words: &[String]) -> String {
@@ -81,67 +84,83 @@ fn setup(words: &[String]) -> String {
         "model": MODEL,
         "generationConfig": { "responseModalities": ["TEXT"] },
         "inputAudioTranscription": transcription,
+        // `segments` makes the cuts.
+        "realtimeInputConfig": { "automaticActivityDetection": { "disabled": true } },
     }})
     .to_string()
 }
 
-fn audio_message(samples: &[f32]) -> String {
-    json!({ "realtimeInput": { "audio": {
-        "data": wire::base64(&wire::pcm_bytes(samples)),
-        "mimeType": "audio/pcm;rate=16000",
-    }}})
-    .to_string()
+fn encode(message: &Outgoing) -> String {
+    let input = match message {
+        Outgoing::Start => json!({ "activityStart": {} }),
+        Outgoing::End => json!({ "activityEnd": {} }),
+        Outgoing::Audio(samples) => json!({ "audio": {
+            "data": wire::base64(&wire::pcm_bytes(samples)),
+            "mimeType": format!("audio/pcm;rate={SAMPLE_RATE}"),
+        }}),
+    };
+    json!({ "realtimeInput": input }).to_string()
 }
 
 /// How one connection ended.
 #[derive(Debug, PartialEq)]
 enum End {
-    /// Everything up to the end of its audio has its text.
+    /// The user stopped and everything is settled.
     Finished,
+    /// Time for a new connection. Nothing is open.
+    Rotate,
     Failed {
         /// Trying again would fail the same way (e.g. a bad API key).
         for_good: bool,
     },
 }
 
+const FAILED: End = End::Failed { for_good: false };
+
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
-struct Live<'a, O: Output> {
+struct Live<'a, O: Output + Send> {
     url: String,
     setup: String,
     audio: UnboundedReceiver<Vec<f32>>,
+    detector: Detector,
     out: &'a mut O,
-    turns: Turns,
-    /// Received audio whose text isn't settled.
-    unsettled: Vec<f32>,
-    /// Where in `unsettled` the last stretch of speech ended.
-    speech_end: Option<usize>,
+    segments: Segments,
+    /// Audio short of a whole frame for the detector.
+    partial: Vec<f32>,
     /// The sender is gone: the user stopped.
     stopped: bool,
-    /// Whether the server hears speech, once it has said so.
-    speaking: Option<bool>,
-    /// Audible samples since the server last reported anything.
-    unanswered: usize,
-    /// This connection has returned something.
+    said_idle: bool,
+    /// This connection has returned text.
     answered: bool,
     stuck: u32,
+    /// When this connection last returned text, or opened.
+    last_heard: Instant,
+    shown: String,
 }
 
-impl<'a, O: Output> Live<'a, O> {
-    fn new(url: String, setup: String, audio: UnboundedReceiver<Vec<f32>>, out: &'a mut O) -> Self {
+impl<'a, O: Output + Send> Live<'a, O> {
+    fn new(
+        url: String,
+        setup: String,
+        audio: UnboundedReceiver<Vec<f32>>,
+        detector: Detector,
+        out: &'a mut O,
+    ) -> Self {
         Self {
             url,
             setup,
             audio,
+            detector,
             out,
-            turns: Turns::default(),
-            unsettled: Vec::new(),
-            speech_end: None,
+            segments: Segments::default(),
+            partial: Vec::new(),
             stopped: false,
-            speaking: None,
-            unanswered: 0,
+            said_idle: false,
             answered: false,
             stuck: 0,
+            last_heard: Instant::now(),
+            shown: String::new(),
         }
     }
 
@@ -149,30 +168,27 @@ impl<'a, O: Output> Live<'a, O> {
         let mut failures = 0;
         loop {
             self.answered = false;
-            self.speaking = None;
-            self.speech_end = None;
-            self.unanswered = 0;
+            self.segments.restart();
             match self.connection().await {
-                End::Finished if self.stopped => return Vec::new(),
-                End::Finished => {
+                End::Finished => return Vec::new(),
+                End::Rotate => {
                     debug!("Live transcription moves to a new connection");
                     failures = 0;
                 }
                 End::Failed { for_good } => {
-                    // Its audio goes out again, so its guesses are void.
-                    self.turns.restart();
-                    self.out.pending(String::new());
                     failures = if self.answered { 1 } else { failures + 1 };
                     if self.stopped {
-                        return self.unsettled;
+                        // The user is waiting: one request is quicker.
+                        return self.segments.into_audio();
                     }
                     if for_good || failures >= MAX_FAILURES {
                         warn!("Live transcription gave up; the rest is transcribed at the end");
                         self.out.offline();
-                        while let Some(samples) = self.audio.recv().await {
-                            self.unsettled.extend(samples);
+                        while !self.stopped {
+                            let samples = self.audio.recv().await;
+                            self.take_in(samples);
                         }
-                        return self.unsettled;
+                        return self.segments.into_audio();
                     }
                     tokio::time::sleep(Duration::from_millis(300 * u64::from(failures))).await;
                 }
@@ -182,210 +198,181 @@ impl<'a, O: Output> Live<'a, O> {
 
     async fn connection(&mut self) -> End {
         let started = Instant::now();
-        let mut socket = match timeout(CONNECT_TIMEOUT, self.open()).await {
+        let mut socket = match timeout(CONNECT_TIMEOUT, open(&self.url, &self.setup)).await {
             Ok(Ok(socket)) => socket,
             Ok(Err(end)) => return end,
             Err(_) => {
                 warn!("Live transcription: connecting timed out");
-                return End::Failed { for_good: false };
+                return FAILED;
             }
         };
         info!("Live transcription connected in {:?}", started.elapsed());
 
-        // Audio from before this connection.
-        let backlog = std::mem::take(&mut self.unsettled);
-        for chunk in backlog.chunks(CHUNK) {
-            if !send(&mut socket, audio_message(chunk)).await {
-                self.unsettled = backlog;
-                return End::Failed { for_good: false };
-            }
-        }
-        self.unsettled = backlog;
-
         let opened = Instant::now();
-        let mut buffer: Vec<f32> = Vec::with_capacity(CHUNK * 2);
-        let mut finishing: Option<Instant> = None;
-        let mut last_message = Instant::now();
+        self.last_heard = opened;
         let mut leaving = false;
         let mut tick = tokio::time::interval(TICK);
         loop {
+            while let Some(message) = self.segments.next_message(Instant::now(), leaving) {
+                if !send(&mut socket, encode(&message)).await {
+                    return FAILED;
+                }
+            }
+            match self.segments.due(Instant::now()) {
+                Some(Due::Text { text, doubtful }) => {
+                    self.settle(text, doubtful).await;
+                    continue;
+                }
+                Some(Due::Resend) => {
+                    warn!("Live transcription: a segment got no answer; sending it again");
+                    return FAILED;
+                }
+                None => {}
+            }
+            self.show();
+            let end = if self.stopped && self.segments.is_empty() {
+                Some(End::Finished)
+            } else if leaving && !self.segments.is_sending() {
+                Some(End::Rotate)
+            } else {
+                None
+            };
+            if let Some(end) = end {
+                let _ = timeout(TICK, socket.close(None)).await;
+                return end;
+            }
+
             tokio::select! {
-                samples = self.audio.recv(), if finishing.is_none() => match samples {
-                    Some(samples) => {
-                        self.take_in(&samples);
-                        buffer.extend(samples);
-                        if buffer.len() >= CHUNK {
-                            let message = audio_message(&buffer);
-                            buffer.clear();
-                            if !send(&mut socket, message).await {
-                                return End::Failed { for_good: false };
-                            }
-                        }
-                    }
-                    None => {
-                        self.stopped = true;
-                        if !end_audio(&mut socket, &mut buffer).await {
-                            return End::Failed { for_good: false };
-                        }
-                        finishing = Some(Instant::now());
-                    }
-                },
+                samples = self.audio.recv(), if !self.stopped => self.take_in(samples),
                 message = socket.next() => {
                     let message = match message {
+                        Some(Ok(Message::Close(frame))) => {
+                            return frame.map_or(FAILED, |f| closed(f.code.into(), &f.reason));
+                        }
                         Some(Ok(message)) => message,
                         Some(Err(e)) => return failure(&e),
-                        None => return End::Failed { for_good: false },
+                        None => return FAILED,
                     };
-                    if let Message::Close(frame) = &message {
-                        let (code, reason) = frame
-                            .as_ref()
-                            .map_or((0, String::new()), |f| (f.code.into(), f.reason.to_string()));
-                        return closed(code, &reason);
+                    if let Some(json) = parse(&message) {
+                        leaving |= json.get("goAway").is_some();
+                        self.handle(&json);
                     }
-                    let Some(json) = parse(&message) else { continue };
-                    last_message = Instant::now();
-                    if json.get("goAway").is_some() {
-                        leaving = true;
-                    }
-                    self.handle(&json);
-                },
+                }
                 _ = tick.tick() => {
-                    if let Some(text) = self.turns.overdue(Instant::now()) {
-                        self.settle(text);
+                    let age = opened.elapsed();
+                    leaving |= age > ROTATE_SOON;
+                    if age > ROTATE_NOW {
+                        self.segments.cut();
                     }
-                    match finishing {
-                        Some(since) => {
-                            if self.is_finished(since.elapsed(), last_message.elapsed()) {
-                                if let Some(text) = self.turns.flush() {
-                                    self.out.settled(text);
-                                }
-                                self.out.pending(String::new());
-                                self.unsettled.clear();
-                                let _ = timeout(TICK, socket.close(None)).await;
-                                return End::Finished;
-                            }
-                        }
-                        None => {
-                            let age = opened.elapsed();
-                            let paused = self.turns.is_idle() && self.speaking != Some(true);
-                            if age > ROTATE_NOW || (paused && (leaving || age > ROTATE_SOON)) {
-                                if !end_audio(&mut socket, &mut buffer).await {
-                                    return End::Failed { for_good: false };
-                                }
-                                finishing = Some(Instant::now());
-                            } else if self.unanswered > STUCK_AFTER && self.stuck < MAX_STUCK {
-                                // Background noise looks the same, hence the
-                                // limit.
-                                warn!("Live transcription went quiet; reconnecting");
-                                self.stuck += 1;
-                                return End::Failed { for_good: false };
-                            }
-                        }
+                    // Both, because audio from before the connection arrives
+                    // all at once.
+                    if self.segments.unanswered() > STUCK_AFTER
+                        && self.last_heard.elapsed() > STUCK_AFTER
+                        && self.stuck < MAX_STUCK
+                    {
+                        // Some noises sound like speech, hence the limit.
+                        warn!("Live transcription went quiet; reconnecting");
+                        self.stuck += 1;
+                        return FAILED;
                     }
-                },
+                }
             }
         }
     }
 
-    async fn open(&self) -> Result<Socket, End> {
-        let (mut socket, _) = connect_async(self.url.as_str())
-            .await
-            .map_err(|e| failure(&e))?;
-        if !send(&mut socket, self.setup.clone()).await {
-            return Err(End::Failed { for_good: false });
-        }
-        // Audio sent before the server is ready is lost.
-        loop {
-            match socket.next().await {
-                Some(Ok(Message::Close(frame))) => {
-                    return Err(frame.map_or(End::Failed { for_good: false }, |f| {
-                        closed(f.code.into(), &f.reason)
-                    }))
-                }
-                Some(Ok(message)) => {
-                    if parse(&message).is_some_and(|json| json.get("setupComplete").is_some()) {
-                        return Ok(socket);
-                    }
-                }
-                Some(Err(e)) => return Err(failure(&e)),
-                None => return Err(End::Failed { for_good: false }),
+    /// Takes in audio, or the end of it.
+    fn take_in(&mut self, samples: Option<Vec<f32>>) {
+        let Some(samples) = samples else {
+            self.stopped = true;
+            let rest = std::mem::take(&mut self.partial);
+            if !rest.is_empty() {
+                self.segments.push(&rest, false);
             }
+            self.segments.finish();
+            return;
+        };
+        self.partial.extend(samples);
+        let whole = self.partial.len() / FRAME * FRAME;
+        for frame in self.partial[..whole].chunks(FRAME) {
+            self.segments.push(frame, (self.detector)(frame));
         }
-    }
-
-    fn take_in(&mut self, samples: &[f32]) {
-        self.unsettled.extend(samples);
-        let power = samples.iter().map(|s| s * s).sum::<f32>() / samples.len().max(1) as f32;
-        if power.sqrt() > AUDIBLE {
-            self.unanswered += samples.len();
-        } else if self.unanswered == 0 && self.turns.is_idle() && self.speaking != Some(true) {
-            // Nothing but silence: no need to send it again.
-            let extra = self.unsettled.len().saturating_sub(SAMPLE_RATE);
-            self.unsettled.drain(..extra);
+        self.partial.drain(..whole);
+        if !self.said_idle && self.segments.idle() >= IDLE_LIMIT {
+            self.said_idle = true;
+            self.out.idle();
         }
     }
 
     fn handle(&mut self, json: &Value) {
         let content = &json["serverContent"];
-        let activity = [&json["voiceActivity"], &content["voiceActivity"]]
-            .map(Value::to_string)
-            .concat();
-        if activity.contains("ACTIVITY_START") {
-            self.speaking = Some(true);
-            self.speech_end = None;
-            self.heard();
-        }
         if let Some(text) = content["interimInputTranscription"]["text"].as_str() {
             self.heard();
-            if let Some(text) = self.turns.interim(text, self.speaking != Some(false)) {
-                self.out.settled(text);
-            }
+            self.segments.guessed(text);
         }
         if let Some(text) = content["inputTranscription"]["text"].as_str() {
             self.heard();
-            if let Some(text) = self.turns.finished(text) {
-                self.settle(text);
-            }
+            self.segments.finalized(text);
         }
-        if activity.contains("ACTIVITY_END") {
-            self.speaking = Some(false);
-            self.speech_end = Some(self.unsettled.len());
-            if let Some(text) = self.turns.speech_ended(Instant::now()) {
-                self.out.settled(text);
-            }
+        let activity = [&json["voiceActivity"], &content["voiceActivity"]];
+        if activity
+            .map(Value::to_string)
+            .concat()
+            .contains("ACTIVITY_END")
+        {
+            self.segments.acknowledged(Instant::now());
         }
-        self.out.pending(self.turns.pending());
     }
 
     fn heard(&mut self) {
-        self.unanswered = 0;
         self.answered = true;
         self.stuck = 0;
+        self.last_heard = Instant::now();
     }
 
-    /// Hands out settled text and lets go of its audio.
-    fn settle(&mut self, text: String) {
-        let end = self
-            .speech_end
-            .take()
-            .unwrap_or_else(|| self.unsettled.len().saturating_sub(FINAL_LAG));
-        self.unsettled.drain(..end.min(self.unsettled.len()));
-        self.out.settled(text);
-        self.out.pending(self.turns.pending());
+    async fn settle(&mut self, mut text: String, doubtful: Option<Vec<f32>>) {
+        self.answered = true;
+        if let Some(audio) = doubtful {
+            warn!(
+                "Live text looks short for {:.1}s of audio; checking it",
+                audio.len() as f64 / SAMPLE_RATE as f64
+            );
+            if let Some(second) = self.out.transcribe(audio).await {
+                text = fuller(text, second);
+            }
+        }
+        if !text.is_empty() {
+            self.out.settled(text);
+        }
     }
 
-    fn is_finished(&self, since_end: Duration, quiet: Duration) -> bool {
-        const MS: fn(u64) -> Duration = Duration::from_millis;
-        if since_end > FINISH_MAX {
-            return true;
+    fn show(&mut self) {
+        let pending = self.segments.pending();
+        if pending != self.shown {
+            self.shown = pending.clone();
+            self.out.pending(pending);
         }
-        if !self.turns.is_idle() || self.speaking == Some(true) {
-            return false;
+    }
+}
+
+async fn open(url: &str, setup: &str) -> Result<Socket, End> {
+    let (mut socket, _) = connect_async(url).await.map_err(|e| failure(&e))?;
+    if !send(&mut socket, setup.to_string()).await {
+        return Err(FAILED);
+    }
+    // Audio sent before the server is ready is lost.
+    loop {
+        match socket.next().await {
+            Some(Ok(Message::Close(frame))) => {
+                return Err(frame.map_or(FAILED, |f| closed(f.code.into(), &f.reason)))
+            }
+            Some(Ok(message)) => {
+                if parse(&message).is_some_and(|json| json.get("setupComplete").is_some()) {
+                    return Ok(socket);
+                }
+            }
+            Some(Err(e)) => return Err(failure(&e)),
+            None => return Err(FAILED),
         }
-        // Guesses lag speech by about half a second, so allow for words the
-        // server hasn't mentioned yet.
-        let wait = if self.unanswered == 0 { 700 } else { 2000 };
-        quiet > MS(300) && since_end > MS(wait)
     }
 }
 
@@ -401,18 +388,6 @@ async fn send(socket: &mut Socket, message: String) -> bool {
             false
         }
     }
-}
-
-async fn end_audio(socket: &mut Socket, buffer: &mut Vec<f32>) -> bool {
-    buffer.resize(buffer.len() + END_SILENCE, 0.0);
-    let last = audio_message(buffer);
-    buffer.clear();
-    send(socket, last).await
-        && send(
-            socket,
-            json!({ "realtimeInput": { "audioStreamEnd": true } }).to_string(),
-        )
-        .await
 }
 
 /// Google sends its JSON in binary messages.
@@ -435,11 +410,11 @@ fn failure(error: &WsError) -> End {
         // Holds the address, and with it the key.
         WsError::Url(_) => {
             warn!("Live transcription: could not reach the server");
-            End::Failed { for_good: false }
+            FAILED
         }
         e => {
             warn!("Live transcription lost its connection: {e}");
-            End::Failed { for_good: false }
+            FAILED
         }
     }
 }
@@ -455,9 +430,10 @@ fn closed(code: u16, reason: &str) -> End {
 
 #[cfg(test)]
 mod tests {
+    use super::super::segments::CHUNK;
     use super::*;
     use tokio::net::TcpListener;
-    use tokio::sync::mpsc::unbounded_channel;
+    use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
     use tokio_tungstenite::accept_async;
 
     #[derive(Default)]
@@ -465,6 +441,8 @@ mod tests {
         settled: Vec<String>,
         pending: Vec<String>,
         offline: bool,
+        idle: u32,
+        second_opinion: Option<String>,
     }
 
     impl Output for Log {
@@ -476,6 +454,12 @@ mod tests {
         }
         fn offline(&mut self) {
             self.offline = true;
+        }
+        fn idle(&mut self) {
+            self.idle += 1;
+        }
+        async fn transcribe(&self, _audio: Vec<f32>) -> Option<String> {
+            self.second_opinion.clone()
         }
     }
 
@@ -514,21 +498,26 @@ mod tests {
         json!({ "serverContent": { "inputTranscription": { "text": text } } })
     }
 
-    /// Base64 length of the audio received until the stream ends.
-    async fn audio_until_end(server: &mut Server) -> usize {
+    fn acknowledged() -> Value {
+        json!({ "voiceActivity": { "voiceActivityType": "ACTIVITY_END" } })
+    }
+
+    /// Receives one segment and returns the base64 length of its audio.
+    async fn segment(server: &mut Server) -> usize {
+        let start = receive(server).await.expect("a segment");
+        assert!(
+            start["realtimeInput"]["activityStart"].is_object(),
+            "{start}"
+        );
         let mut total = 0;
-        while let Some(message) = receive(server).await {
+        loop {
+            let message = receive(server).await.expect("the rest of the segment");
             let input = &message["realtimeInput"];
-            if input["audioStreamEnd"] == true {
+            if input["activityEnd"].is_object() {
                 return total;
             }
             total += input["audio"]["data"].as_str().unwrap().len();
         }
-        panic!("the client left without ending its audio");
-    }
-
-    fn live<'a>(port: u16, audio: UnboundedReceiver<Vec<f32>>, out: &'a mut Log) -> Live<'a, Log> {
-        Live::new(format!("ws://127.0.0.1:{port}"), setup(&[]), audio, out)
     }
 
     /// `samples` of audio in base64: 2 bytes each, then 4 letters per 3 bytes.
@@ -536,56 +525,76 @@ mod tests {
         samples * 2 * 4 / 3
     }
 
+    async fn dictate(port: u16, audio: UnboundedReceiver<Vec<f32>>, log: &mut Log) -> Vec<f32> {
+        let detector = Box::new(|frame: &[f32]| frame[0] != 0.0);
+        let url = format!("ws://127.0.0.1:{port}");
+        timeout(
+            Duration::from_secs(30),
+            Live::new(url, setup(&[]), audio, detector, log).run(),
+        )
+        .await
+        .expect("finishes")
+    }
+
+    async fn listen() -> (TcpListener, u16) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        (listener, port)
+    }
+
+    fn speak(tx: &UnboundedSender<Vec<f32>>, chunks: usize, sound: f32) {
+        for _ in 0..chunks {
+            tx.send(vec![sound; CHUNK]).unwrap();
+        }
+    }
+
     #[test]
-    fn setup_carries_the_words() {
+    fn setup_carries_the_words_and_leaves_the_cuts_to_us() {
         let setup: Value = serde_json::from_str(&setup(&["Tauri".into(), " ".into()])).unwrap();
+        let setup = &setup["setup"];
         assert_eq!(
-            setup["setup"]["inputAudioTranscription"]["customVocabulary"],
+            setup["inputAudioTranscription"]["customVocabulary"],
             json!(["Tauri"])
+        );
+        assert_eq!(
+            setup["realtimeInputConfig"]["automaticActivityDetection"]["disabled"],
+            true
         );
     }
 
     #[test]
-    fn text_arrives_while_talking_and_the_last_guess_is_kept() {
+    fn each_sentence_is_settled_while_the_user_talks_on() {
         tauri::async_runtime::block_on(async {
-            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let port = listener.local_addr().unwrap().port();
+            let (listener, port) = listen().await;
             let (tx, rx) = unbounded_channel();
             let server = tokio::spawn(async move {
                 let mut server = accept(&listener).await;
-                receive(&mut server).await.unwrap();
+                speak(&tx, 10, 0.1);
+                speak(&tx, 8, 0.0);
+                segment(&mut server).await;
                 say(&mut server, interim("你好")).await;
                 say(&mut server, done("你好。")).await;
-                say(&mut server, interim("再见 bye")).await;
-                // Only now does the user stop; the last final never comes.
+                say(&mut server, acknowledged()).await;
+                speak(&tx, 10, 0.1);
                 drop(tx);
-                audio_until_end(&mut server).await;
-                server.next().await;
+                segment(&mut server).await;
+                say(&mut server, done("再见 bye.")).await;
+                receive(&mut server).await;
             });
-            // The channel stays open through the server's copy of `tx`.
             let mut log = Log::default();
-            let (audio_tx, audio_rx) = unbounded_channel();
-            audio_tx.send(vec![0.1; CHUNK]).unwrap();
-            tokio::spawn(async move {
-                let mut rx: UnboundedReceiver<Vec<f32>> = rx;
-                rx.recv().await;
-                drop(audio_tx);
-            });
-            let rest = live(port, audio_rx, &mut log).run().await;
-            assert!(rest.is_empty());
-            assert_eq!(log.settled, ["你好。", "再见 bye"]);
-            assert!(log.pending.contains(&"你好".to_string()));
-            server.abort();
+            assert!(dictate(port, rx, &mut log).await.is_empty());
+            assert_eq!(log.settled, ["你好。", "再见 bye."]);
+            assert!(!log.offline);
+            server.await.unwrap();
         });
     }
 
     #[test]
-    fn a_dropped_connection_sends_the_audio_again() {
+    fn a_dropped_connection_sends_the_segment_again() {
         tauri::async_runtime::block_on(async {
-            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let port = listener.local_addr().unwrap().port();
+            let (listener, port) = listen().await;
             let (tx, rx) = unbounded_channel();
-            tx.send(vec![0.1; CHUNK * 5]).unwrap();
+            speak(&tx, 5, 0.1);
             let server = tokio::spawn(async move {
                 let mut first = accept(&listener).await;
                 receive(&mut first).await.unwrap();
@@ -593,15 +602,62 @@ mod tests {
                 drop(first);
                 let mut second = accept(&listener).await;
                 drop(tx);
-                let audio = audio_until_end(&mut second).await;
-                assert!(audio >= encoded(CHUNK * 5));
+                assert!(segment(&mut second).await >= encoded(CHUNK * 5));
                 say(&mut second, done("说到一半断线了。")).await;
-                second.next().await;
+                receive(&mut second).await;
             });
             let mut log = Log::default();
-            let rest = live(port, rx, &mut log).run().await;
-            assert!(rest.is_empty());
+            assert!(dictate(port, rx, &mut log).await.is_empty());
             assert_eq!(log.settled, ["说到一半断线了。"]);
+            server.await.unwrap();
+        });
+    }
+
+    #[test]
+    fn too_little_text_gets_a_second_opinion() {
+        tauri::async_runtime::block_on(async {
+            let (listener, port) = listen().await;
+            let (tx, rx) = unbounded_channel();
+            speak(&tx, 100, 0.1);
+            drop(tx);
+            let server = tokio::spawn(async move {
+                let mut server = accept(&listener).await;
+                segment(&mut server).await;
+                say(&mut server, done("一点点")).await;
+                receive(&mut server).await;
+            });
+            let whole = "十秒钟里其实说了这么多话一句都不能少";
+            let mut log = Log {
+                second_opinion: Some(whole.into()),
+                ..Log::default()
+            };
+            assert!(dictate(port, rx, &mut log).await.is_empty());
+            assert_eq!(log.settled, [whole]);
+            server.await.unwrap();
+        });
+    }
+
+    #[test]
+    fn a_backlog_is_not_taken_for_a_stuck_server() {
+        tauri::async_runtime::block_on(async {
+            let (listener, port) = listen().await;
+            let (tx, rx) = unbounded_channel();
+            speak(&tx, 200, 0.1);
+            drop(tx);
+            let server = tokio::spawn(async move {
+                let mut server = accept(&listener).await;
+                segment(&mut server).await;
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                say(
+                    &mut server,
+                    done("连接慢的时候先说的二十秒话也不能丢掉要完整地打出来才行"),
+                )
+                .await;
+                receive(&mut server).await;
+            });
+            let mut log = Log::default();
+            assert!(dictate(port, rx, &mut log).await.is_empty());
+            assert_eq!(log.settled.len(), 1);
             server.await.unwrap();
         });
     }
@@ -609,19 +665,39 @@ mod tests {
     #[test]
     fn without_a_server_all_audio_comes_back() {
         tauri::async_runtime::block_on(async {
-            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let port = listener.local_addr().unwrap().port();
+            let (listener, port) = listen().await;
             drop(listener);
             let (tx, rx) = unbounded_channel();
-            tx.send(vec![0.1; CHUNK]).unwrap();
+            speak(&tx, 1, 0.1);
             tokio::spawn(async move {
                 tokio::time::sleep(Duration::from_secs(1)).await;
-                tx.send(vec![0.1; CHUNK]).unwrap();
+                speak(&tx, 1, 0.1);
             });
             let mut log = Log::default();
-            let rest = live(port, rx, &mut log).run().await;
-            assert_eq!(rest.len(), CHUNK * 2);
+            assert!(dictate(port, rx, &mut log).await.len() >= CHUNK * 2);
             assert!(log.settled.is_empty());
+        });
+    }
+
+    #[test]
+    fn a_minute_of_silence_is_reported_once() {
+        tauri::async_runtime::block_on(async {
+            let (listener, port) = listen().await;
+            let (tx, rx) = unbounded_channel();
+            speak(&tx, 1300, 0.0);
+            drop(tx);
+            let server = tokio::spawn(async move {
+                let mut server = accept(&listener).await;
+                while let Some(message) = receive(&mut server).await {
+                    if message["realtimeInput"]["activityEnd"].is_object() {
+                        say(&mut server, acknowledged()).await;
+                    }
+                }
+            });
+            let mut log = Log::default();
+            assert!(dictate(port, rx, &mut log).await.is_empty());
+            assert_eq!((log.idle, log.settled.len()), (1, 0));
+            server.await.unwrap();
         });
     }
 
@@ -634,7 +710,8 @@ mod tests {
             let (_tx, rx) = unbounded_channel();
             let mut log = Log::default();
             let url = format!("{URL}?key=made-up-key");
-            let mut live = Live::new(url, setup(&["Tauri".into()]), rx, &mut log);
+            let detector = Box::new(|_: &[f32]| false);
+            let mut live = Live::new(url, setup(&["Tauri".into()]), rx, detector, &mut log);
             let end = timeout(CONNECT_TIMEOUT, live.connection()).await.unwrap();
             assert_eq!(end, End::Failed { for_good: true });
         });
@@ -646,6 +723,6 @@ mod tests {
             closed(1008, "API key not valid"),
             End::Failed { for_good: true }
         );
-        assert_eq!(closed(1011, "internal"), End::Failed { for_good: false });
+        assert_eq!(closed(1011, "internal"), FAILED);
     }
 }

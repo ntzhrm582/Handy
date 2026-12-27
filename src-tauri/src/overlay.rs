@@ -1,8 +1,10 @@
+use crate::caret::{self, Caret};
 use crate::input;
 use crate::notices::Notice;
 use crate::settings;
 use crate::settings::{OverlayPosition, OverlayStyle};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize};
 
@@ -19,6 +21,24 @@ const OVERLAY_HEIGHT: f64 = 50.0;
 /// Room for two lines of live text.
 const LIVE_WIDTH: f64 = 600.0;
 const LIVE_HEIGHT: f64 = 84.0;
+
+/// Between the text cursor and the pill, which has 1 more inside the window.
+const CARET_GAP: f64 = 6.0;
+/// How often to look where the text cursor went.
+const FOLLOW: Duration = Duration::from_millis(300);
+/// Lookups without a text cursor before the pill goes back to the bottom of
+/// the screen.
+const LOST_AFTER: u32 = 4;
+
+/// The recording being shown: bumped when one starts, and when its overlay
+/// goes away.
+static SESSION: AtomicU64 = AtomicU64::new(0);
+/// The microphone is delivering audio.
+static READY: AtomicBool = AtomicBool::new(false);
+/// What the overlay should be showing.
+static STATE: Mutex<&'static str> = Mutex::new("");
+/// The text cursor to show the pill at; without one it's at the bottom.
+static CARET: Mutex<Option<Caret>> = Mutex::new(None);
 
 const NOTICE_STATE: &str = "notice";
 
@@ -183,6 +203,41 @@ fn windows_overlay_bounds(
     (x, y, width, height)
 }
 
+/// Which corner of its window the pill sits in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Anchor {
+    above: bool,
+    right: bool,
+}
+
+/// Overlay rectangle under the text cursor, or above it where there is no
+/// room below, inside `area` (left, top, right, bottom). Physical pixels.
+fn caret_overlay_bounds(
+    caret: Caret,
+    area: (i32, i32, i32, i32),
+    (width, height): (i32, i32),
+    gap: i32,
+) -> ((i32, i32), Anchor) {
+    let (left, top, right, bottom) = area;
+    let above = caret.bottom + gap + height > bottom && caret.top - gap - height >= top;
+    let y = if above {
+        caret.top - gap - height
+    } else {
+        (caret.bottom + gap).min(bottom - height)
+    };
+    let past = caret.x + width > right;
+    let x = if past { right - width } else { caret.x };
+    ((x.max(left), y), Anchor { above, right: past })
+}
+
+fn monitor_at(app_handle: &AppHandle, point: (i32, i32)) -> Option<tauri::Monitor> {
+    app_handle
+        .available_monitors()
+        .ok()?
+        .into_iter()
+        .find(|monitor| is_mouse_within_monitor(point, monitor.position(), monitor.size()))
+}
+
 /// Moves and sizes the overlay in one native SetWindowPos, bypassing tao's
 /// current-DPI logical conversion that mislands cross-monitor moves.
 fn place_windows_overlay(
@@ -193,18 +248,58 @@ fn place_windows_overlay(
 ) -> Result<(), String> {
     use windows::Win32::UI::WindowsAndMessaging::{SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER};
 
-    let monitor = get_monitor_with_cursor(app_handle)
-        .ok_or_else(|| "failed to determine the monitor containing the cursor".to_string())?;
     let text_scale = windows_text_scale_factor();
-    let (x, y, width, height) = windows_overlay_bounds(
-        *monitor.position(),
-        *monitor.size(),
-        monitor.scale_factor(),
-        text_scale,
-        logical_width,
-        logical_height,
-        settings::get_settings(app_handle).overlay_position,
-    );
+    let caret = *CARET.lock().unwrap();
+    let at_caret = caret.and_then(|caret| {
+        let monitor = monitor_at(app_handle, (caret.x, caret.top))?;
+        let scale = monitor.scale_factor();
+        let area = monitor.work_area();
+        let (left, top) = (area.position.x, area.position.y);
+        let size = |logical: f64| (logical * scale * text_scale).round() as i32;
+        let (width, height) = (size(logical_width), size(logical_height));
+        let ((x, y), anchor) = caret_overlay_bounds(
+            caret,
+            (
+                left,
+                top,
+                left + area.size.width as i32,
+                top + area.size.height as i32,
+            ),
+            (width, height),
+            (CARET_GAP * scale).round() as i32,
+        );
+        Some(((x, y, width, height), anchor))
+    });
+    // Over the user's text the window must not catch clicks.
+    let _ = overlay_window.set_ignore_cursor_events(at_caret.is_some());
+    let anchor = match at_caret {
+        None => "bottom",
+        Some((_, anchor)) => match (anchor.above, anchor.right) {
+            (false, false) => "caret below left",
+            (false, true) => "caret below right",
+            (true, false) => "caret above left",
+            (true, true) => "caret above right",
+        },
+    };
+    let _ = overlay_window.emit("overlay-anchor", anchor);
+
+    let (x, y, width, height) = match at_caret {
+        Some((bounds, _)) => bounds,
+        None => {
+            let monitor = get_monitor_with_cursor(app_handle).ok_or_else(|| {
+                "failed to determine the monitor containing the cursor".to_string()
+            })?;
+            windows_overlay_bounds(
+                *monitor.position(),
+                *monitor.size(),
+                monitor.scale_factor(),
+                text_scale,
+                logical_width,
+                logical_height,
+                settings::get_settings(app_handle).overlay_position,
+            )
+        }
+    };
     let hwnd = overlay_window
         .hwnd()
         .map_err(|error| format!("failed to get overlay window handle: {error}"))?;
@@ -222,15 +317,6 @@ fn place_windows_overlay(
         .map_err(|error| format!("failed to set overlay bounds: {error}"))?;
     }
 
-    log::debug!(
-        "windows overlay bounds: x={} y={} width={} height={} scale={} text_scale={}",
-        x,
-        y,
-        width,
-        height,
-        monitor.scale_factor(),
-        text_scale
-    );
     Ok(())
 }
 
@@ -314,11 +400,15 @@ fn show_overlay_state(app_handle: &AppHandle, state: &str) {
     let _ = app_handle.run_on_main_thread(move || show_overlay_state_on_main(&handle, &state));
 }
 
-fn show_overlay_state_on_main(app_handle: &AppHandle, state: &str) {
-    let (width, height) = match state {
+fn overlay_size(state: &str) -> (f64, f64) {
+    match state {
         "live" | "finishing" => (LIVE_WIDTH, LIVE_HEIGHT),
         _ => (OVERLAY_WIDTH, OVERLAY_HEIGHT),
-    };
+    }
+}
+
+fn show_overlay_state_on_main(app_handle: &AppHandle, state: &str) {
+    let (width, height) = overlay_size(state);
     if let Some(overlay_window) = app_handle.get_webview_window("recording_overlay") {
         // Invalidate any delayed hide still in flight from a previous session
         // (see `hide_recording_overlay`).
@@ -366,6 +456,10 @@ fn show_overlay_state_on_main(app_handle: &AppHandle, state: &str) {
         }
 
         let _ = overlay_window.emit("show-overlay", state);
+        if READY.load(Ordering::SeqCst) {
+            // It came while the text cursor was being looked for.
+            let _ = overlay_window.emit("recording-ready", ());
+        }
     }
 }
 
@@ -373,6 +467,7 @@ fn show_overlay_state_on_main(app_handle: &AppHandle, state: &str) {
 /// first sample chunk. Audio feedback uses the same backend readiness signal,
 /// but this targeted event is skipped when overlays are disabled.
 pub fn emit_recording_ready(app_handle: &AppHandle) {
+    READY.store(true, Ordering::SeqCst);
     if !OVERLAY_ENABLED.load(Ordering::Relaxed) {
         return;
     }
@@ -386,14 +481,62 @@ pub fn emit_recording_ready(app_handle: &AppHandle) {
     });
 }
 
-/// Shows the recording overlay, wide enough for text if `live`.
+/// Shows the recording overlay at the text cursor and keeps it there; wide
+/// enough for text if `live`. Returns at once: finding the text cursor takes a
+/// moment, and must not hold up the recording.
 pub fn show_recording_overlay(app_handle: &AppHandle, live: bool) {
-    show_overlay_state(app_handle, if live { "live" } else { "recording" });
+    let state = if live { "live" } else { "recording" };
+    READY.store(false, Ordering::SeqCst);
+    *STATE.lock().unwrap() = state;
+    let session = SESSION.fetch_add(1, Ordering::SeqCst) + 1;
+    let app = app_handle.clone();
+    std::thread::spawn(move || {
+        let current = || SESSION.load(Ordering::SeqCst) == session;
+        let found = caret::find();
+        if !current() {
+            return;
+        }
+        *CARET.lock().unwrap() = found;
+        // The recording may have ended meanwhile.
+        if *STATE.lock().unwrap() == state {
+            show_overlay_state(&app, state);
+        }
+        let mut lost = 0;
+        loop {
+            std::thread::sleep(FOLLOW);
+            if !current() {
+                return;
+            }
+            let found = caret::find();
+            lost = if found.is_some() { 0 } else { lost + 1 };
+            if !current() || (1..LOST_AFTER).contains(&lost) {
+                continue;
+            }
+            let moved = std::mem::replace(&mut *CARET.lock().unwrap(), found) != found;
+            if moved {
+                let app_on_main = app.clone();
+                let _ = app.run_on_main_thread(move || {
+                    if SESSION.load(Ordering::SeqCst) != session {
+                        return;
+                    }
+                    let Some(window) = app_on_main.get_webview_window("recording_overlay") else {
+                        return;
+                    };
+                    let (width, height) = overlay_size(*STATE.lock().unwrap());
+                    if let Err(e) = place_windows_overlay(&app_on_main, &window, width, height) {
+                        log::error!("Failed to move the recording overlay: {e}");
+                    }
+                });
+            }
+        }
+    });
 }
 
 /// Shows that the last text is on its way.
 pub fn show_transcribing_overlay(app_handle: &AppHandle, live: bool) {
-    show_overlay_state(app_handle, if live { "finishing" } else { "transcribing" });
+    let state = if live { "finishing" } else { "transcribing" };
+    *STATE.lock().unwrap() = state;
+    show_overlay_state(app_handle, state);
 }
 
 /// Shows `notice` in place of the session's overlay and fades it after
@@ -405,6 +548,9 @@ pub fn show_overlay_notice(app_handle: &AppHandle, notice: &Notice) {
         return;
     }
 
+    // Notices stay in one place, where they can be clicked.
+    SESSION.fetch_add(1, Ordering::SeqCst);
+    *CARET.lock().unwrap() = None;
     let handle = app_handle.clone();
     let notice = notice.clone();
     // On the main thread for the same reason as show_overlay_state.
@@ -445,6 +591,7 @@ static OVERLAY_NOTICE_GENERATION: AtomicU64 = AtomicU64::new(u64::MAX);
 
 /// Hides the recording overlay window with fade-out animation
 pub fn hide_recording_overlay(app_handle: &AppHandle) {
+    SESSION.fetch_add(1, Ordering::SeqCst);
     // Always hide the overlay regardless of settings - if setting was changed while recording,
     // we still want to hide it properly
     if let Some(overlay_window) = app_handle.get_webview_window("recording_overlay") {
@@ -563,6 +710,22 @@ mod tests {
     }
 
     #[test]
+    fn the_pill_stays_on_screen_next_to_the_text_cursor() {
+        let area = (0, 0, 1920, 1040);
+        let caret = |x, top| Caret {
+            x,
+            top,
+            bottom: top + 20,
+        };
+        let bounds = |caret| caret_overlay_bounds(caret, area, (600, 84), 6);
+        let anchor = |above, right| Anchor { above, right };
+        assert_eq!(bounds(caret(300, 200)), ((300, 226), anchor(false, false)));
+        // No room below, or to the right.
+        assert_eq!(bounds(caret(300, 980)), ((300, 890), anchor(true, false)));
+        assert_eq!(bounds(caret(1800, 200)), ((1320, 226), anchor(false, true)));
+    }
+
+    #[test]
     fn windows_overlay_bounds_use_destination_monitor_scale() {
         let monitor_position = PhysicalPosition::new(1920, 0);
         let monitor_size = PhysicalSize::new(3840, 2160);
@@ -639,5 +802,81 @@ mod tests {
         );
         // Top offset rides the DPI scale alone, so the top edge doesn't move.
         assert_eq!(top_y, -195);
+    }
+}
+
+/// Checks the real overlay on a real screen, for `--check-overlay` in
+/// development builds (GitHub runs it before each release).
+#[cfg(debug_assertions)]
+pub mod screen_check {
+    use super::*;
+    use tauri::webview::WebviewWindow;
+    use windows::Win32::Foundation::{POINT, RECT};
+    use windows::Win32::Graphics::Gdi::{GetDC, GetPixel, ReleaseDC};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetAncestor, GetWindowRect, IsWindowVisible, WindowFromPoint, GA_ROOT,
+    };
+
+    fn pixel(x: i32, y: i32) -> u32 {
+        unsafe {
+            let screen = GetDC(None);
+            let color = GetPixel(screen, x, y);
+            ReleaseDC(None, screen);
+            color.0
+        }
+    }
+
+    /// Whether a click there would reach the overlay.
+    fn catches_clicks(window: &WebviewWindow, x: i32, y: i32) -> bool {
+        unsafe { GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT) == window.hwnd().unwrap() }
+    }
+
+    fn check(app: &AppHandle) {
+        let wait = || std::thread::sleep(Duration::from_secs(2));
+        std::thread::sleep(Duration::from_secs(6));
+        let window = app.get_webview_window("recording_overlay").unwrap();
+        let caret = Caret {
+            x: 200,
+            top: 300,
+            bottom: 320,
+        };
+        let inside = |rect: &RECT| (rect.left + 40, rect.top + 8);
+
+        let before = pixel(240, 334);
+        *CARET.lock().unwrap() = Some(caret);
+        show_overlay_state(app, "live");
+        wait();
+        let mut rect = RECT::default();
+        unsafe { GetWindowRect(window.hwnd().unwrap(), &mut rect).unwrap() };
+        let (x, y) = inside(&rect);
+        let after = pixel(x, y);
+        let blocked = catches_clicks(&window, x, y);
+        println!("at the caret: {rect:?}, pixel {before:06x} -> {after:06x}, blocks {blocked}");
+        assert!(unsafe { IsWindowVisible(window.hwnd().unwrap()) }.as_bool());
+        assert_eq!((rect.left, rect.top), (200, 326));
+        assert_ne!(before, after, "the pill can't be seen");
+        assert!(!blocked, "the pill is in the way of the mouse");
+
+        // Back at the bottom, its button has to work.
+        *CARET.lock().unwrap() = None;
+        show_overlay_state(app, "live");
+        wait();
+        unsafe { GetWindowRect(window.hwnd().unwrap(), &mut rect).unwrap() };
+        let middle = ((rect.left + rect.right) / 2, rect.bottom - 20);
+        println!(
+            "at the bottom: {rect:?}, pixel {:06x}",
+            pixel(middle.0, middle.1)
+        );
+        assert!(rect.top > 400);
+        assert!(catches_clicks(&window, middle.0, middle.1));
+    }
+
+    /// Ends the app: with success if the overlay behaves.
+    pub fn run(app: &AppHandle) {
+        let app = app.clone();
+        std::thread::spawn(move || {
+            let passed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| check(&app)));
+            std::process::exit(if passed.is_ok() { 0 } else { 101 });
+        });
     }
 }

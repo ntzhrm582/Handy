@@ -37,7 +37,18 @@ jobs:
       - name: 连接谷歌服务器
         continue-on-error: true
         working-directory: src-tauri
-        run: cargo test -- --ignored --nocapture
+        run: cargo test google -- --ignored --nocapture
+
+      - name: 在真实窗口里打字
+        working-directory: src-tauri
+        run: cargo test desktop -- --ignored --nocapture --test-threads=1
+
+      - name: 在真实屏幕上显示小条
+        run: |
+          bunx vite preview --port 1420 --strictPort &
+          sleep 3
+          cd src-tauri
+          cargo run -- --check-overlay --start-hidden
 
       - name: 打包
         run: bun run tauri build
@@ -51,6 +62,8 @@ jobs:
           Start-Sleep 20
           Get-ChildItem "$env:LOCALAPPDATA\com.handycloud.desktop\logs" -ErrorAction SilentlyContinue | Get-Content
           if ($app.HasExited) { throw "程序打开后退出了：$($app.ExitCode)" }
+          $run = (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run').'Handy Cloud'
+          if ($run -notlike '*handy.exe" --start-hidden') { throw "没有设好开机启动：$run" }
           Stop-Process $app
 
       - name: 发布

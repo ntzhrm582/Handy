@@ -41,6 +41,9 @@ function Overlay() {
         }
       }),
       listen<LiveText>("live-text", ({ payload }) => setLive(payload)),
+      listen<string>("overlay-anchor", ({ payload }) => {
+        document.body.className = payload;
+      }),
       listen("hide-overlay", () => setVisible(false)),
       listen("recording-ready", () => setReady(true)),
       listen<number[]>("mic-level", ({ payload }) =>

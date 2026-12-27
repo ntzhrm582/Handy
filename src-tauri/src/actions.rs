@@ -297,6 +297,8 @@ impl ShortcutAction for TranscribeAction {
         let recording_start_time = Instant::now();
         if live {
             live_dictation::start(app, settings);
+        } else {
+            live_dictation::watch_silence(app);
         }
         match rm.try_start_recording(&binding_id, vad_policy) {
             Ok(readiness) => {

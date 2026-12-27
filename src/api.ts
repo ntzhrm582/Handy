@@ -7,6 +7,7 @@ export interface Settings {
   cloud_api_keys: Partial<Record<Provider, string>>;
   custom_words: string[];
   selected_microphone: string | null;
+  launch_at_login: boolean;
   bindings: Record<string, { current_binding: string }>;
 }
 
@@ -40,6 +41,9 @@ export const api = {
   setApiKey: (provider: Provider, apiKey: string) =>
     invoke("change_cloud_api_key_setting", { provider, apiKey }),
   setWords: (words: string[]) => invoke("update_custom_words", { words }),
+
+  setLaunchAtLogin: (enabled: boolean) =>
+    invoke("change_launch_at_login_setting", { enabled }),
 
   microphones: () =>
     invoke<{ index: string; name: string }[]>("get_available_microphones"),

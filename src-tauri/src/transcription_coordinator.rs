@@ -207,7 +207,11 @@ enum Effect {
 /// Commands processed sequentially by the coordinator thread.
 enum Command {
     Input(InputEvent),
-    Cancel { recording_was_active: bool },
+    Cancel {
+        recording_was_active: bool,
+    },
+    /// Nobody is speaking any more.
+    Idle,
     ProcessingFinished,
 }
 
@@ -514,6 +518,16 @@ impl CoordinatorState {
         }
     }
 
+    /// The user forgot to stop: ends the recording as a press would.
+    fn on_idle(&mut self) -> Option<Effect> {
+        let Stage::Recording(binding_id) = &self.stage else {
+            return None;
+        };
+        let binding_id = binding_id.clone();
+        self.pending_release = None;
+        Some(self.begin_processing(binding_id, "idle".into()))
+    }
+
     fn on_processing_finished(&mut self) -> Option<Effect> {
         self.stage = Stage::Idle;
         self.hold = None;
@@ -634,6 +648,11 @@ impl TranscriptionCoordinator {
                                 emit_recording_phase(&app, RecordingPhase::Cancelled);
                             }
                         }
+                        Command::Idle => {
+                            if let Some(effect) = state.on_idle() {
+                                run_effect(&app, &mut state, effect);
+                            }
+                        }
                         Command::ProcessingFinished => {
                             if let Some(effect) = state.on_processing_finished() {
                                 run_effect(&app, &mut state, effect);
@@ -672,6 +691,11 @@ impl TranscriptionCoordinator {
             hold_threshold,
             false,
         );
+    }
+
+    /// Ends the recording, if one is running, because nobody speaks.
+    pub fn notify_idle(&self) {
+        let _ = self.tx.send(Command::Idle);
     }
 
     /// Send an external trigger (SIGUSR2, CLI flag). Always a toggle press,
@@ -782,6 +806,16 @@ fn stop(app: &AppHandle, binding_id: &str, hotkey_string: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn silence_ends_a_recording_and_nothing_else() {
+        let mut state = CoordinatorState::new();
+        assert_eq!(state.on_idle(), None);
+        state.begin_recording("transcribe".into(), String::new(), Instant::now(), true);
+        assert!(matches!(state.on_idle(), Some(Effect::Stop { .. })));
+        assert_eq!(state.stage, Stage::Processing);
+        assert_eq!(state.on_idle(), None);
+    }
 
     #[test]
     fn push_to_talk_release_while_recording_defers_release() {

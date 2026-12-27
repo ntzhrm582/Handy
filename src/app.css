@@ -150,6 +150,11 @@ kbd {
   border-radius: 7px;
   resize: none;
 }
+.settings input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--accent);
+}
 ::placeholder {
   color: var(--soft);
 }

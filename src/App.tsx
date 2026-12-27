@@ -136,6 +136,14 @@ export default function App() {
           saved={settings.custom_words}
           onSave={(words) => save(api.setWords(words))}
         />
+        <label>
+          <span>开机启动</span>
+          <input
+            type="checkbox"
+            checked={settings.launch_at_login}
+            onChange={(e) => save(api.setLaunchAtLogin(e.target.checked))}
+          />
+        </label>
       </section>
 
       <History onCopy={writeText} onError={setError} />

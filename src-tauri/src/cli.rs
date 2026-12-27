@@ -21,6 +21,11 @@ pub struct CliArgs {
     #[arg(long)]
     pub cancel: bool,
 
+    /// Check the recording overlay on this screen, then quit
+    #[cfg(debug_assertions)]
+    #[arg(long)]
+    pub check_overlay: bool,
+
     /// Enable debug mode with verbose logging
     #[arg(long)]
     pub debug: bool,
