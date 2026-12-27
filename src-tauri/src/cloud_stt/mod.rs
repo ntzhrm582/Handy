@@ -1,11 +1,12 @@
 //! Cloud speech-to-text. `live` gives text while the user talks (Google);
 //! `transcribe` takes a finished recording: ElevenLabs, retries, and whatever
-//! `live` could not get through.
+//! `live` could not get through. `local_stt` does both on this computer.
 
 pub mod live;
 pub mod segments;
 mod wire;
 
+use crate::notices::NoticeCode;
 use crate::settings::{AppSettings, CloudProvider};
 use log::{info, warn};
 use reqwest::header::CONTENT_TYPE;
@@ -69,6 +70,15 @@ pub fn api_key(settings: &AppSettings) -> Option<&str> {
         .filter(|key| !key.is_empty())
 }
 
+/// What the selected provider still needs before it can transcribe.
+pub fn missing(settings: &AppSettings) -> Option<NoticeCode> {
+    if settings.cloud_provider == CloudProvider::Local {
+        (!crate::local_stt::download::is_ready()).then_some(NoticeCode::NoLocalModel)
+    } else {
+        api_key(settings).is_none().then_some(NoticeCode::NoApiKey)
+    }
+}
+
 /// Transcribes 16 kHz mono `samples`, blocking until the text is back. Safe
 /// to call from any thread, including one running async code.
 pub fn transcribe(
@@ -83,6 +93,9 @@ pub fn transcribe(
         return Err(CloudError::Failed(
             "这段录音超过 30 分钟，请在历史记录里重新转写，软件会自动分段处理".into(),
         ));
+    }
+    if settings.cloud_provider == CloudProvider::Local {
+        return crate::local_stt::transcribe(samples, &settings.custom_words, mark);
     }
     let Some(key) = api_key(settings) else {
         return Err(CloudError::Failed(format!(
@@ -120,6 +133,7 @@ async fn run(
                 CloudProvider::ElevenLabs => {
                     elevenlabs(key, wav, &settings.custom_words, timeout).await
                 }
+                CloudProvider::Local => Err(Failure::new("本地模型不联网")),
             }
         };
         tokio::pin!(request);

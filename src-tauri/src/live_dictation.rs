@@ -5,15 +5,18 @@
 
 use crate::cloud_stt::live::{self, Detector, Output, FRAME, IDLE_LIMIT};
 use crate::cloud_stt::segments::gap;
+use crate::cloud_stt::{cancel_mark, CloudError};
+use crate::local_stt;
 use crate::managers::audio::{create_detector, AudioRecordingManager};
 use crate::managers::transcription::{finish_text, TranscriptionManager};
 use crate::notices::NoticeCode;
-use crate::settings::AppSettings;
+use crate::settings::{AppSettings, CloudProvider};
 use crate::utils::{self, PasteOutcome};
 use crate::TranscriptionCoordinator;
 use log::{debug, error, info};
 use serde::Serialize;
 use std::future::Future;
+use std::pin::Pin;
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -37,12 +40,16 @@ pub fn start(app: &AppHandle, settings: AppSettings) {
     let recorder = Arc::clone(&app.state::<Arc<AudioRecordingManager>>());
     let (audio_tx, audio_rx) = tokio::sync::mpsc::unbounded_channel();
     let (done_tx, done_rx) = oneshot::channel();
+    if settings.cloud_provider == CloudProvider::Local {
+        local_stt::prepare();
+    }
     recorder.set_live_audio(Some(audio_tx));
     *CURRENT.lock().unwrap() = Some(done_rx);
 
     let app = app.clone();
     let generation = recorder.cancel_generation();
     tauri::async_runtime::spawn(async move {
+        let local = settings.cloud_provider == CloudProvider::Local;
         let key = crate::cloud_stt::api_key(&settings)
             .unwrap_or_default()
             .to_string();
@@ -53,13 +60,39 @@ pub fn start(app: &AppHandle, settings: AppSettings) {
                 tokio::time::sleep(CANCEL_POLL).await;
             }
         };
+        let listen = async {
+            if local {
+                let run = move |audio| run_local(audio, words.clone());
+                local_stt::live::transcribe(
+                    audio_rx,
+                    detector(),
+                    &mut typist,
+                    run,
+                    local_stt::is_quick,
+                )
+                .await
+            } else {
+                live::transcribe(&key, &words, audio_rx, detector(), &mut typist).await
+            }
+        };
         tokio::select! {
-            rest = live::transcribe(&key, &words, audio_rx, detector(), &mut typist) => {
+            rest = listen => {
                 let _ = done_tx.send(Heard { typist, rest });
             }
             () = cancelled => debug!("Live dictation cancelled"),
         }
     });
+}
+
+type LocalRun = Pin<Box<dyn Future<Output = Result<String, CloudError>> + Send>>;
+
+fn run_local(audio: Vec<f32>, words: Vec<String>) -> LocalRun {
+    Box::pin(async move {
+        let mark = cancel_mark();
+        tauri::async_runtime::spawn_blocking(move || local_stt::transcribe(&audio, &words, mark))
+            .await
+            .unwrap_or_else(|_| Err(CloudError::Failed("本地识别意外中断".into())))
+    })
 }
 
 /// Ends a recording without live text when nobody speaks any more.

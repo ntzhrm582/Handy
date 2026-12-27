@@ -21,6 +21,14 @@ pub struct CliArgs {
     #[arg(long)]
     pub cancel: bool,
 
+    /// Run the local model for the app that started this
+    #[arg(long, hide = true)]
+    pub local_worker: Option<std::path::PathBuf>,
+
+    /// Keep the local model off the graphics card
+    #[arg(long, hide = true)]
+    pub cpu_only: bool,
+
     /// Check the recording overlay on this screen, then quit
     #[cfg(debug_assertions)]
     #[arg(long)]

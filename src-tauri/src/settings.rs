@@ -278,6 +278,8 @@ pub enum CloudProvider {
     #[default]
     Gemini,
     ElevenLabs,
+    /// Qwen3-ASR on this computer. See `local_stt`.
+    Local,
 }
 
 impl CloudProvider {
@@ -286,6 +288,7 @@ impl CloudProvider {
         match self {
             Self::Gemini => "gemini",
             Self::ElevenLabs => "elevenlabs",
+            Self::Local => "local",
         }
     }
 
@@ -293,6 +296,7 @@ impl CloudProvider {
         match self {
             Self::Gemini => "Google Gemini",
             Self::ElevenLabs => "ElevenLabs",
+            Self::Local => "本地模型",
         }
     }
 }

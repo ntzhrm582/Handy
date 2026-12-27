@@ -1,6 +1,7 @@
 /** What each backend notice says: a short title, and what to do about it. */
 export const NOTICES: Record<string, [title: string, help: string]> = {
   NoApiKey: ["还没填 API Key", "填好上面的 API Key 就能开始用了。"],
+  NoLocalModel: ["本地模型还没下载", "在上面点“下载”，下完就能用。"],
   TranscriptionFailed: ["识别失败", "录音已保存，可以在下面的记录里重试。"],
   FileTranscriptionFailed: ["重试失败", ""],
   PasteFailed: ["没能粘贴", "文字在下面的记录里，可以手动复制。"],

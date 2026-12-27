@@ -20,12 +20,43 @@ jobs:
       run:
         shell: bash
     steps:
+      - name: 允许长路径
+        shell: pwsh
+        run: |
+          New-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem" -Name "LongPathsEnabled" -Value 1 -PropertyType DWORD -Force
+          git config --system core.longpaths true
+
       - uses: actions/checkout@v5
       - uses: oven-sh/setup-bun@v2
       - uses: dtolnay/rust-toolchain@stable
       - uses: swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+
+      # 本地模型的显卡加速要用到。
+      - uses: humbletim/install-vulkan-sdk@v1.2
+        with:
+          version: 1.4.309.0
+          cache: true
+      - name: 准备本地模型的编译环境
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          vcpkg install spirv-headers:x64-windows
+          if ($LASTEXITCODE -ne 0) { throw "spirv-headers 没装上" }
+          $prefix = "$env:VCPKG_INSTALLATION_ROOT/installed/x64-windows" -replace '\\','/'
+          Add-Content $env:GITHUB_ENV "CMAKE_PREFIX_PATH=$prefix"
+
+          # 随软件带上 Visual C++ 运行库，用户不用另装。
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          $version = (Get-Content "$vs\VC\Auxiliary\Build\Microsoft.VCRedistVersion.default.txt").Trim()
+          $redist = "$vs\VC\Redist\MSVC\$version\x64"
+          $crt = Get-ChildItem $redist -Directory -Filter "Microsoft.VC*.CRT" | Select-Object -Last 1
+          $omp = Get-ChildItem $redist -Directory -Filter "Microsoft.VC*.OpenMP" | Select-Object -Last 1
+          Add-Content $env:GITHUB_ENV "HANDY_VC_REDIST_DIRS=$($crt.FullName);$($omp.FullName)"
+
+          # 测试程序从这里找本地模型的程序库。
+          Add-Content $env:GITHUB_PATH "$PWD\src-tauri\transcribe-libs"
 
       - run: bun install
       - run: bun run build
@@ -65,6 +96,15 @@ jobs:
           $run = (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run').'Handy Cloud'
           if ($run -notlike '*handy.exe" --start-hidden') { throw "没有设好开机启动：$run" }
           Stop-Process $app
+
+      - name: 用装好的软件跑本地模型
+        env:
+          HANDY_TEST_SPEECH: ${{ runner.temp }}\speech
+        run: |
+          export HANDY_TEST_PROGRAM="$LOCALAPPDATA\\Handy Cloud\\handy.exe"
+          python .github/speech.py "$HANDY_TEST_SPEECH"
+          cd src-tauri
+          cargo test local_model_hears -- --ignored --nocapture
 
       - name: 发布
         if: github.ref == 'refs/heads/main'

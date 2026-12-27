@@ -366,6 +366,12 @@ pub fn change_cloud_provider_setting(
     let mut settings = settings::get_settings(&app);
     settings.cloud_provider = provider;
     save_cloud_settings(&app, settings);
+    if provider == settings::CloudProvider::Local {
+        crate::local_stt::warm_up();
+    } else {
+        // Its memory is of no use now.
+        std::thread::spawn(crate::local_stt::unload);
+    }
     Ok(())
 }
 
@@ -393,17 +399,40 @@ pub fn change_cloud_api_key_setting(
     Ok(())
 }
 
-/// Saves, and drops the "no API key" notice once there is one.
+/// Saves, and drops the notices about what the provider needed.
 fn save_cloud_settings(app: &AppHandle, settings: settings::AppSettings) {
-    let has_key = crate::cloud_stt::api_key(&settings).is_some();
+    use crate::notices::{NoticeCode, NoticeSource};
+    let missing = crate::cloud_stt::missing(&settings);
     settings::write_settings(app, settings);
-    if has_key {
-        crate::notices::clear_matching(
-            app,
-            crate::notices::NoticeSource::Dictation,
-            Some(crate::notices::NoticeCode::NoApiKey),
-        );
+    for code in [NoticeCode::NoApiKey, NoticeCode::NoLocalModel] {
+        if missing != Some(code) {
+            crate::notices::clear_matching(app, NoticeSource::Dictation, Some(code));
+        }
     }
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn get_local_model_status() -> crate::local_stt::download::Status {
+    crate::local_stt::download::status()
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn download_local_model() {
+    crate::local_stt::download::start();
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn pause_local_model_download() {
+    crate::local_stt::download::pause();
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn delete_local_model() -> Result<(), String> {
+    crate::local_stt::download::delete()
 }
 
 #[tauri::command]

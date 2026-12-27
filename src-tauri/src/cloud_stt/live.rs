@@ -119,18 +119,59 @@ const FAILED: End = End::Failed { for_good: false };
 
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
+/// Takes in the microphone's audio and cuts it into segments.
+pub struct Ear {
+    pub audio: UnboundedReceiver<Vec<f32>>,
+    pub segments: Segments,
+    /// The sender is gone: the user stopped.
+    pub stopped: bool,
+    detector: Detector,
+    /// Audio short of a whole frame for the detector.
+    partial: Vec<f32>,
+    said_idle: bool,
+}
+
+impl Ear {
+    pub fn new(audio: UnboundedReceiver<Vec<f32>>, detector: Detector) -> Self {
+        Self {
+            audio,
+            segments: Segments::default(),
+            stopped: false,
+            detector,
+            partial: Vec::new(),
+            said_idle: false,
+        }
+    }
+
+    /// Takes in audio, or the end of it.
+    pub fn take_in(&mut self, samples: Option<Vec<f32>>, out: &mut impl Output) {
+        let Some(samples) = samples else {
+            self.stopped = true;
+            let rest = std::mem::take(&mut self.partial);
+            if !rest.is_empty() {
+                self.segments.push(&rest, false);
+            }
+            self.segments.finish();
+            return;
+        };
+        self.partial.extend(samples);
+        let whole = self.partial.len() / FRAME * FRAME;
+        for frame in self.partial[..whole].chunks(FRAME) {
+            self.segments.push(frame, (self.detector)(frame));
+        }
+        self.partial.drain(..whole);
+        if !self.said_idle && self.segments.idle() >= IDLE_LIMIT {
+            self.said_idle = true;
+            out.idle();
+        }
+    }
+}
+
 struct Live<'a, O: Output + Send> {
     url: String,
     setup: String,
-    audio: UnboundedReceiver<Vec<f32>>,
-    detector: Detector,
+    ear: Ear,
     out: &'a mut O,
-    segments: Segments,
-    /// Audio short of a whole frame for the detector.
-    partial: Vec<f32>,
-    /// The sender is gone: the user stopped.
-    stopped: bool,
-    said_idle: bool,
     /// This connection has returned text.
     answered: bool,
     stuck: u32,
@@ -150,13 +191,8 @@ impl<'a, O: Output + Send> Live<'a, O> {
         Self {
             url,
             setup,
-            audio,
-            detector,
+            ear: Ear::new(audio, detector),
             out,
-            segments: Segments::default(),
-            partial: Vec::new(),
-            stopped: false,
-            said_idle: false,
             answered: false,
             stuck: 0,
             last_heard: Instant::now(),
@@ -168,7 +204,7 @@ impl<'a, O: Output + Send> Live<'a, O> {
         let mut failures = 0;
         loop {
             self.answered = false;
-            self.segments.restart();
+            self.ear.segments.restart();
             match self.connection().await {
                 End::Finished => return Vec::new(),
                 End::Rotate => {
@@ -177,18 +213,18 @@ impl<'a, O: Output + Send> Live<'a, O> {
                 }
                 End::Failed { for_good } => {
                     failures = if self.answered { 1 } else { failures + 1 };
-                    if self.stopped {
+                    if self.ear.stopped {
                         // The user is waiting: one request is quicker.
-                        return self.segments.into_audio();
+                        return self.ear.segments.into_audio();
                     }
                     if for_good || failures >= MAX_FAILURES {
                         warn!("Live transcription gave up; the rest is transcribed at the end");
                         self.out.offline();
-                        while !self.stopped {
-                            let samples = self.audio.recv().await;
-                            self.take_in(samples);
+                        while !self.ear.stopped {
+                            let samples = self.ear.audio.recv().await;
+                            self.ear.take_in(samples, self.out);
                         }
-                        return self.segments.into_audio();
+                        return self.ear.segments.into_audio();
                     }
                     tokio::time::sleep(Duration::from_millis(300 * u64::from(failures))).await;
                 }
@@ -213,12 +249,12 @@ impl<'a, O: Output + Send> Live<'a, O> {
         let mut leaving = false;
         let mut tick = tokio::time::interval(TICK);
         loop {
-            while let Some(message) = self.segments.next_message(Instant::now(), leaving) {
+            while let Some(message) = self.ear.segments.next_message(Instant::now(), leaving) {
                 if !send(&mut socket, encode(&message)).await {
                     return FAILED;
                 }
             }
-            match self.segments.due(Instant::now()) {
+            match self.ear.segments.due(Instant::now()) {
                 Some(Due::Text { text, doubtful }) => {
                     self.settle(text, doubtful).await;
                     continue;
@@ -230,9 +266,9 @@ impl<'a, O: Output + Send> Live<'a, O> {
                 None => {}
             }
             self.show();
-            let end = if self.stopped && self.segments.is_empty() {
+            let end = if self.ear.stopped && self.ear.segments.is_empty() {
                 Some(End::Finished)
-            } else if leaving && !self.segments.is_sending() {
+            } else if leaving && !self.ear.segments.is_sending() {
                 Some(End::Rotate)
             } else {
                 None
@@ -243,7 +279,7 @@ impl<'a, O: Output + Send> Live<'a, O> {
             }
 
             tokio::select! {
-                samples = self.audio.recv(), if !self.stopped => self.take_in(samples),
+                samples = self.ear.audio.recv(), if !self.ear.stopped => self.ear.take_in(samples, self.out),
                 message = socket.next() => {
                     let message = match message {
                         Some(Ok(Message::Close(frame))) => {
@@ -262,11 +298,11 @@ impl<'a, O: Output + Send> Live<'a, O> {
                     let age = opened.elapsed();
                     leaving |= age > ROTATE_SOON;
                     if age > ROTATE_NOW {
-                        self.segments.cut();
+                        self.ear.segments.cut();
                     }
                     // Both, because audio from before the connection arrives
                     // all at once.
-                    if self.segments.unanswered() > STUCK_AFTER
+                    if self.ear.segments.unanswered() > STUCK_AFTER
                         && self.last_heard.elapsed() > STUCK_AFTER
                         && self.stuck < MAX_STUCK
                     {
@@ -280,38 +316,15 @@ impl<'a, O: Output + Send> Live<'a, O> {
         }
     }
 
-    /// Takes in audio, or the end of it.
-    fn take_in(&mut self, samples: Option<Vec<f32>>) {
-        let Some(samples) = samples else {
-            self.stopped = true;
-            let rest = std::mem::take(&mut self.partial);
-            if !rest.is_empty() {
-                self.segments.push(&rest, false);
-            }
-            self.segments.finish();
-            return;
-        };
-        self.partial.extend(samples);
-        let whole = self.partial.len() / FRAME * FRAME;
-        for frame in self.partial[..whole].chunks(FRAME) {
-            self.segments.push(frame, (self.detector)(frame));
-        }
-        self.partial.drain(..whole);
-        if !self.said_idle && self.segments.idle() >= IDLE_LIMIT {
-            self.said_idle = true;
-            self.out.idle();
-        }
-    }
-
     fn handle(&mut self, json: &Value) {
         let content = &json["serverContent"];
         if let Some(text) = content["interimInputTranscription"]["text"].as_str() {
             self.heard();
-            self.segments.guessed(text);
+            self.ear.segments.guessed(text);
         }
         if let Some(text) = content["inputTranscription"]["text"].as_str() {
             self.heard();
-            self.segments.finalized(text);
+            self.ear.segments.finalized(text);
         }
         let activity = [&json["voiceActivity"], &content["voiceActivity"]];
         if activity
@@ -319,7 +332,7 @@ impl<'a, O: Output + Send> Live<'a, O> {
             .concat()
             .contains("ACTIVITY_END")
         {
-            self.segments.acknowledged(Instant::now());
+            self.ear.segments.acknowledged(Instant::now());
         }
     }
 
@@ -346,7 +359,7 @@ impl<'a, O: Output + Send> Live<'a, O> {
     }
 
     fn show(&mut self) {
-        let pending = self.segments.pending();
+        let pending = self.ear.segments.pending();
         if pending != self.shown {
             self.shown = pending.clone();
             self.out.pending(pending);

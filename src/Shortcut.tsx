@@ -13,11 +13,12 @@ interface KeyEvent {
 /** The dictation shortcut, large; click it to record a new one. */
 export function Shortcut(props: {
   binding: string;
-  ready: boolean;
+  /** What to do first; empty when dictation is ready. */
+  todo: string;
   onChanged: () => void;
   onError: (message: string) => void;
 }) {
-  const { binding, ready, onChanged, onError } = props;
+  const { binding, todo, onChanged, onError } = props;
   const [capturing, setCapturing] = useState(false);
   const [partial, setPartial] = useState("");
 
@@ -98,11 +99,7 @@ export function Shortcut(props: {
         )}
       </button>
       <p>
-        {capturing
-          ? "按 Esc 取消"
-          : ready
-            ? "按一下开始说话，边说边出字，再按一下结束。"
-            : "先在下面填好 API Key，就能开始说话了。"}
+        {capturing ? "按 Esc 取消" : todo || "按一下开始说话，再按一下结束。"}
       </p>
     </header>
   );

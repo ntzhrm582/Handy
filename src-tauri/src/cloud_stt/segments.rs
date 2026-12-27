@@ -179,6 +179,18 @@ impl Segments {
         Duration::from_millis((self.idle / MS) as u64)
     }
 
+    /// Whether there is any voice in the oldest segment.
+    pub fn is_voiced(&self) -> bool {
+        self.open.front().is_some_and(|segment| segment.voiced > 0)
+    }
+
+    /// Drops the guess, because better text for all of it is coming.
+    pub fn forget_guess(&mut self) {
+        if let Some(segment) = self.open.front_mut() {
+            segment.guess.clear();
+        }
+    }
+
     /// Voice sent since the server last said anything.
     pub fn unanswered(&self) -> Duration {
         Duration::from_millis((self.unanswered / MS) as u64)

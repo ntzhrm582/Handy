@@ -243,12 +243,9 @@ impl ShortcutAction for TranscribeAction {
         let rm = app.state::<Arc<AudioRecordingManager>>();
 
         // Don't open the mic if nothing can transcribe the recording.
-        if crate::cloud_stt::api_key(&get_settings(app)).is_none() {
-            warn!("Not starting recording: no API key for the selected provider");
-            notices::raise(
-                app,
-                Notice::new(NoticeCode::NoApiKey, NoticeSource::Dictation),
-            );
+        if let Some(missing) = crate::cloud_stt::missing(&get_settings(app)) {
+            warn!("Not starting recording: {missing:?}");
+            notices::raise(app, Notice::new(missing, NoticeSource::Dictation));
             return;
         }
 
@@ -274,7 +271,7 @@ impl ShortcutAction for TranscribeAction {
 
         // Nothing is cut from the recording: quiet speech would go with it.
         let vad_policy = VadPolicy::Disabled;
-        let live = settings.cloud_provider == CloudProvider::Gemini;
+        let live = settings.cloud_provider != CloudProvider::ElevenLabs;
         let plan_elapsed = plan_started.elapsed();
 
         let overlay_started = Instant::now();
