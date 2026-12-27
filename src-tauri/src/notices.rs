@@ -45,6 +45,7 @@ pub enum NoticeCode {
     MicPermissionDenied,
     RecordingFailed,
     NoApiKey,
+    NoLocalModel,
     FileTranscriptionFailed,
 }
 
@@ -59,6 +60,7 @@ impl NoticeCode {
             | Self::MicPermissionDenied
             | Self::RecordingFailed
             | Self::NoApiKey
+            | Self::NoLocalModel
             | Self::FileTranscriptionFailed => NoticeLevel::Error,
         }
     }
@@ -74,6 +76,7 @@ impl NoticeCode {
             Self::MicPermissionDenied => strings.mic_permission_denied_title,
             Self::RecordingFailed => strings.recording_failed_title,
             Self::NoApiKey => strings.no_api_key_title,
+            Self::NoLocalModel => strings.no_local_model_title,
             Self::FileTranscriptionFailed => strings.file_transcription_failed_title,
         }
     }

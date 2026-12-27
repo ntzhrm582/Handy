@@ -2,12 +2,18 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { api, type Notice, type Provider, type Settings } from "./api";
+import {
+  api,
+  type LocalModel,
+  type Notice,
+  type Provider,
+  type Settings,
+} from "./api";
 import { History } from "./History";
 import { Shortcut } from "./Shortcut";
 import { NOTICES } from "./text";
 
-const PROVIDERS: Record<Provider, { name: string; keyUrl: string }> = {
+const PROVIDERS: Record<Provider, { name: string; keyUrl?: string }> = {
   gemini: {
     name: "谷歌 Gemini Transcribe（边说边出字）",
     keyUrl: "https://aistudio.google.com/apikey",
@@ -16,11 +22,13 @@ const PROVIDERS: Record<Provider, { name: string; keyUrl: string }> = {
     name: "ElevenLabs Scribe v3（说完再出字）",
     keyUrl: "https://elevenlabs.io/app/settings/api-keys",
   },
+  local: { name: "本地 Qwen3-ASR 1.7B（不联网）" },
 };
 
 export default function App() {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [notices, setNotices] = useState<Notice[]>([]);
+  const [model, setModel] = useState<LocalModel | null>(null);
   const [micDenied, setMicDenied] = useState(false);
   const [error, setError] = useState("");
   const started = useRef(false);
@@ -45,6 +53,8 @@ export default function App() {
     refresh();
     api.start().catch((e) => setError(String(e)));
     api.notices().then(setNotices, console.error);
+    api.localModel().then(setModel, console.error);
+    listen<LocalModel>("local-model", ({ payload }) => setModel(payload));
     listen<{ notices: Notice[] }>("notices-changed", ({ payload }) =>
       setNotices(payload.notices),
     );
@@ -65,12 +75,16 @@ export default function App() {
 
   const provider = settings.cloud_provider;
   const key = settings.cloud_api_keys[provider] ?? "";
+  const { keyUrl } = PROVIDERS[provider];
+  const todo = keyUrl
+    ? !key && "先在下面填好 API Key，就能开始说话了。"
+    : model?.state !== "ready" && "先在下面下载模型，就能开始说话了。";
 
   return (
     <main>
       <Shortcut
         binding={settings.bindings.transcribe.current_binding}
-        ready={key !== ""}
+        todo={todo || ""}
         onChanged={refresh}
         onError={setError}
       />
@@ -91,8 +105,8 @@ export default function App() {
         </div>
       )}
       {notices
-        // The page already says these two.
-        .filter((n) => n.code !== "NoApiKey")
+        // The page already says these.
+        .filter((n) => n.code !== "NoApiKey" && n.code !== "NoLocalModel")
         .filter((n) => !(micDenied && n.code === "MicPermissionDenied"))
         .map((notice) => {
           const [title, help] = NOTICES[notice.code] ?? [notice.code, ""];
@@ -122,12 +136,16 @@ export default function App() {
             ))}
           </select>
         </label>
-        <ApiKey
-          key={provider}
-          saved={key}
-          keyUrl={PROVIDERS[provider].keyUrl}
-          onSave={(value) => save(api.setApiKey(provider, value))}
-        />
+        {keyUrl ? (
+          <ApiKey
+            key={provider}
+            saved={key}
+            keyUrl={keyUrl}
+            onSave={(value) => save(api.setApiKey(provider, value))}
+          />
+        ) : (
+          model && <Model model={model} onError={setError} />
+        )}
         <Microphone
           selected={settings.selected_microphone}
           onSelect={(name) => save(api.setMicrophone(name))}
@@ -148,6 +166,58 @@ export default function App() {
 
       <History onCopy={writeText} onError={setError} />
     </main>
+  );
+}
+
+function Model(props: {
+  model: LocalModel;
+  onError: (message: string) => void;
+}) {
+  const { state, percent, device, gpu, error } = props.model;
+  const [asking, setAsking] = useState(false);
+  const run = (action: Promise<unknown>) =>
+    action.catch((e) => props.onError(String(e)));
+
+  const text = {
+    missing: error ?? "约 2.2 GB，下载一次就行",
+    downloading: `正在下载 ${percent}%`,
+    checking: "正在检查文件",
+    ready: device
+      ? gpu
+        ? `用显卡运行：${device}`
+        : "用处理器运行，会比较慢"
+      : "已下载",
+  }[state];
+
+  return (
+    <div className="row">
+      <span>模型</span>
+      <div className="model">
+        <div>
+          <p>{text}</p>
+          {state === "downloading" && <progress max={100} value={percent} />}
+        </div>
+        {state === "missing" && (
+          <button onClick={() => run(api.downloadModel())}>
+            {percent > 0 ? "继续下载" : "下载"}
+          </button>
+        )}
+        {state === "downloading" && (
+          <button onClick={() => run(api.pauseDownload())}>暂停</button>
+        )}
+        {state === "ready" && (
+          <button
+            onBlur={() => setAsking(false)}
+            onClick={() => {
+              if (asking) run(api.deleteModel());
+              setAsking(!asking);
+            }}
+          >
+            {asking ? "确定删除？" : "删除"}
+          </button>
+        )}
+      </div>
+    </div>
   );
 }
 

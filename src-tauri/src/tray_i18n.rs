@@ -14,6 +14,7 @@ pub struct TrayStrings {
     pub mic_permission_denied_title: &'static str,
     pub recording_failed_title: &'static str,
     pub no_api_key_title: &'static str,
+    pub no_local_model_title: &'static str,
     pub file_transcription_failed_title: &'static str,
 }
 
@@ -30,5 +31,6 @@ pub const TRAY_STRINGS: TrayStrings = TrayStrings {
     mic_permission_denied_title: "麦克风被禁用",
     recording_failed_title: "录音没能开始",
     no_api_key_title: "还没填 API Key",
+    no_local_model_title: "本地模型还没下载",
     file_transcription_failed_title: "重试失败",
 };

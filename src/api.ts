@@ -1,6 +1,14 @@
 import { invoke } from "@tauri-apps/api/core";
 
-export type Provider = "gemini" | "elevenlabs";
+export type Provider = "gemini" | "elevenlabs" | "local";
+
+export interface LocalModel {
+  state: "missing" | "downloading" | "checking" | "ready";
+  percent: number;
+  device: string | null;
+  gpu: boolean;
+  error: string | null;
+}
 
 export interface Settings {
   cloud_provider: Provider;
@@ -40,6 +48,10 @@ export const api = {
     invoke("change_cloud_provider_setting", { provider }),
   setApiKey: (provider: Provider, apiKey: string) =>
     invoke("change_cloud_api_key_setting", { provider, apiKey }),
+  localModel: () => invoke<LocalModel>("get_local_model_status"),
+  downloadModel: () => invoke("download_local_model"),
+  pauseDownload: () => invoke("pause_local_model_download"),
+  deleteModel: () => invoke("delete_local_model"),
   setWords: (words: string[]) => invoke("update_custom_words", { words }),
 
   setLaunchAtLogin: (enabled: boolean) =>

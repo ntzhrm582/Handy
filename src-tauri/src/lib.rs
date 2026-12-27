@@ -10,6 +10,7 @@ mod cloud_stt;
 mod commands;
 mod input;
 mod live_dictation;
+mod local_stt;
 mod managers;
 mod notices;
 mod overlay;
@@ -27,6 +28,7 @@ mod typing;
 mod utils;
 
 pub use cli::CliArgs;
+pub use local_stt::worker::run as run_local_worker;
 use tauri_specta::{collect_commands, collect_events, Builder};
 
 use env_filter::Builder as EnvFilterBuilder;
@@ -232,6 +234,10 @@ pub fn run(cli_args: CliArgs) {
             shortcut::change_cloud_api_key_setting,
             shortcut::update_custom_words,
             shortcut::change_launch_at_login_setting,
+            shortcut::get_local_model_status,
+            shortcut::download_local_model,
+            shortcut::pause_local_model_download,
+            shortcut::delete_local_model,
             commands::cancel_operation,
             commands::get_app_settings,
             commands::initialize_enigo,
@@ -392,6 +398,8 @@ pub fn run(cli_args: CliArgs) {
             );
 
             autostart::apply(settings.launch_at_login);
+            local_stt::download::init(&app_handle);
+            local_stt::unload_when_idle();
 
             // Permission onboarding always opens the window.
             let should_force_show = should_force_show_permissions_window(&app_handle);

@@ -1,6 +1,6 @@
 [package]
 name = "handy"
-version = "1.2.0"
+version = "1.3.0"
 description = "Handy Cloud"
 authors = ["cjpais", "ntzhrm582"]
 edition = "2021"
@@ -49,8 +49,12 @@ tauri-plugin-opener = "2.5.2"
 tauri-plugin-single-instance = "2.3.2"
 tauri-plugin-store = "2.4.1"
 tauri-specta = { version = "=2.0.0-rc.21", features = ["derive"] }
+sha2 = "0.10"
 tokio = { version = "1.43.0", features = ["process", "time", "io-util", "rt", "net", "sync", "macros"] }
 tokio-tungstenite = { version = "0.26", features = ["native-tls"] }
+# Runs the local model (GGUF), on the graphics card through Vulkan. Its
+# backends are separate DLLs, so a computer without Vulkan still starts.
+transcribe-cpp = { version = "0.6.0", default-features = false, features = ["dynamic-backends", "vulkan"] }
 webview2-com = "0.38"
 whatlang = "0.16"
 windows = { version = "0.61.3", features = [

@@ -139,6 +139,23 @@ kbd {
   display: flex;
   gap: 8px;
 }
+.model {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+}
+.model > div {
+  flex: 1;
+  min-width: 0;
+}
+progress {
+  display: block;
+  width: 100%;
+  height: 6px;
+  margin-top: 4px;
+  accent-color: var(--accent);
+}
 .settings input,
 .settings select,
 .settings textarea {
